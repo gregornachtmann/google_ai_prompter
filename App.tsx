@@ -46,7 +46,8 @@ import {
   generateOptimizedPrompt,
   runLiveConfigUpdate,
   shortenPromptToLimit,
-  transcribeAudio
+  transcribeAudio,
+  UpdateCancelledError
 } from './services/geminiService';
 import { ApiKeyModal } from './components/ApiKeyModal';
 import { UpdatePreviewModal } from './components/UpdatePreviewModal';
@@ -86,8 +87,10 @@ const App: React.FC = () => {
   // Live Update State
   const [isUpdatingConfig, setIsUpdatingConfig] = useState<boolean>(false);
   const [updateProgress, setUpdateProgress] = useState<LiveUpdateProgress | null>(null);
+  const [updateElapsedSec, setUpdateElapsedSec] = useState<number>(0);
   const [updateProposal, setUpdateProposal] = useState<UpdateProposal | null>(null);
   const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
+  const updateAbortRef = useRef<AbortController | null>(null);
 
   // Platform & Selection State
   const [selectedPlatform, setSelectedPlatform] = useState<AiPlatform>(AiPlatform.GEMINI);
@@ -212,30 +215,63 @@ const App: React.FC = () => {
     setStatusNotice({ type: 'success', message: 'API Key wurde lokal im Browser gespeichert.' });
   };
 
-  // --- LIVE UPDATE (2-Stage + Diff Preview) ---
+  // Elapsed timer while Live-Update runs
+  useEffect(() => {
+    if (!isUpdatingConfig) {
+      setUpdateElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const interval = setInterval(() => {
+      setUpdateElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => clearInterval(interval);
+  }, [isUpdatingConfig]);
+
+  // --- LIVE UPDATE (2-Stage Streaming + Diff Preview) ---
+  const handleCancelLiveUpdate = () => {
+    updateAbortRef.current?.abort();
+  };
+
   const handleStartLiveUpdate = async () => {
     if (!apiKey) {
       setIsKeyModalOpen(true);
       return;
     }
+    const abortController = new AbortController();
+    updateAbortRef.current = abortController;
+
     setIsUpdatingConfig(true);
     setStatusNotice(null);
     setUpdateProgress({
       stage: 1,
-      message: 'Stufe 1/2: Recherchiere offizielle Google-Quellen...'
+      message: 'Stufe 1/2: Starte Google-Websuche (Deutschland · Google AI Pro)...'
     });
 
     try {
-      const proposal = await runLiveConfigUpdate(apiKey, appConfig, (progress) => {
-        setUpdateProgress(progress);
-      });
+      const proposal = await runLiveConfigUpdate(
+        apiKey,
+        appConfig,
+        (progress) => {
+          setUpdateProgress(progress);
+        },
+        abortController.signal
+      );
       setUpdateProposal(proposal);
     } catch (err: any) {
-      setStatusNotice({
-        type: 'error',
-        message: `Live-Update fehlgeschlagen: ${err?.message || 'Unbekannter Fehler.'}`
-      });
+      if (err instanceof UpdateCancelledError || abortController.signal.aborted) {
+        setStatusNotice({
+          type: 'info',
+          message: 'Live-Update wurde abgebrochen.'
+        });
+      } else {
+        setStatusNotice({
+          type: 'error',
+          message: `Live-Update fehlgeschlagen: ${err?.message || 'Unbekannter Fehler.'}`
+        });
+      }
     } finally {
+      updateAbortRef.current = null;
       setIsUpdatingConfig(false);
       setUpdateProgress(null);
     }
@@ -540,10 +576,30 @@ const App: React.FC = () => {
 
         {/* Live Update Progress Strip */}
         {isUpdatingConfig && updateProgress && (
-          <div className="bg-indigo-600 text-white text-xs py-2 px-4">
-            <div className="max-w-6xl mx-auto flex items-center gap-2">
-              <Loader2 size={14} className="animate-spin shrink-0" />
-              <span className="font-medium">{updateProgress.message}</span>
+          <div className="bg-indigo-600 text-white text-xs py-2.5 px-4">
+            <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Loader2 size={14} className="animate-spin shrink-0" />
+                <span className="font-semibold">{updateProgress.message}</span>
+                {updateProgress.detail && (
+                  <span className="hidden sm:inline text-indigo-100 truncate max-w-md">
+                    · {updateProgress.detail}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="font-mono text-[11px] bg-white/15 px-2 py-0.5 rounded-md">
+                  {Math.floor(updateElapsedSec / 60)}:
+                  {String(updateElapsedSec % 60).padStart(2, '0')}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCancelLiveUpdate}
+                  className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold transition-colors"
+                >
+                  Abbrechen
+                </button>
+              </div>
             </div>
           </div>
         )}

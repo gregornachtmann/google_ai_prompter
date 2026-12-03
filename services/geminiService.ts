@@ -10,6 +10,17 @@ import {
 import { computeConfigDiff, RawProposedPayload, sanitizeProposedConfig } from './configDiff';
 
 const ENGINE_MODEL = 'gemini-4-hydrogen';
+const STAGE1_SEARCH_TIMEOUT_MS = 45_000;
+const STAGE1_FALLBACK_TIMEOUT_MS = 35_000;
+const STAGE2_TIMEOUT_MS = 45_000;
+const PROMPT_GEN_TIMEOUT_MS = 60_000;
+
+export class UpdateCancelledError extends Error {
+  constructor() {
+    super('Live-Update wurde abgebrochen.');
+    this.name = 'UpdateCancelledError';
+  }
+}
 
 const OFFICIAL_GOOGLE_HOSTS = [
   'blog.google',
@@ -53,7 +64,40 @@ const isOfficialGoogleSource = (url: string, title: string): boolean => {
   );
 };
 
+const createTimedAbort = (timeoutMs: number, externalSignal?: AbortSignal) => {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error('TIMEOUT'));
+  }, timeoutMs);
+
+  const handleExternalAbort = () => {
+    controller.abort(externalSignal?.reason || new Error('USER_ABORT'));
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      handleExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', handleExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    isUserAborted: () => Boolean(externalSignal?.aborted),
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', handleExternalAbort);
+    }
+  };
+};
+
 const formatApiError = (error: unknown): string => {
+  if (error instanceof UpdateCancelledError) return error.message;
   const message =
     error instanceof Error ? error.message : typeof error === 'string' ? error : String(error);
   const lower = message.toLowerCase();
@@ -67,6 +111,9 @@ const formatApiError = (error: unknown): string => {
   }
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
     return 'API-Kontingent (Rate Limit) vorübergehend erschöpft. Bitte warte kurz und versuche es erneut.';
+  }
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
+    return 'Zeitüberschreitung bei der Antwort der Google API. Bitte versuche es erneut.';
   }
   return message;
 };
@@ -86,13 +133,28 @@ const isSearchGroundingUnsupportedError = (error: unknown): boolean => {
   );
 };
 
-const extractCitationsAndQueries = (
-  interaction: any
-): { sources: UpdateSource[]; searchQueries: string[] } => {
-  const sourcesMap = new Map<string, UpdateSource>();
-  const queriesSet = new Set<string>();
+const addCitationToMap = (
+  sourcesMap: Map<string, UpdateSource>,
+  ann: any
+): void => {
+  if (ann?.type !== 'url_citation' || typeof ann.url !== 'string' || !ann.url.trim()) return;
+  const url = ann.url.trim();
+  const title = typeof ann.title === 'string' && ann.title.trim() ? ann.title.trim() : url;
+  const dedupeKey = `${title.toLowerCase()}|${url}`;
+  if (!sourcesMap.has(dedupeKey)) {
+    sourcesMap.set(dedupeKey, {
+      title,
+      url,
+      isOfficialGoogle: isOfficialGoogleSource(url, title)
+    });
+  }
+};
 
-  const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+const mergeStepsIntoMetadata = (
+  steps: any[],
+  sourcesMap: Map<string, UpdateSource>,
+  queriesSet: Set<string>
+): void => {
   for (const step of steps) {
     if (step?.type === 'google_search_call' && Array.isArray(step?.arguments?.queries)) {
       for (const q of step.arguments.queries) {
@@ -103,34 +165,12 @@ const extractCitationsAndQueries = (
       for (const block of step.content) {
         if (block?.type === 'text' && Array.isArray(block?.annotations)) {
           for (const ann of block.annotations) {
-            if (ann?.type === 'url_citation' && typeof ann.url === 'string' && ann.url.trim()) {
-              const url = ann.url.trim();
-              const title =
-                typeof ann.title === 'string' && ann.title.trim() ? ann.title.trim() : url;
-              const dedupeKey = `${title.toLowerCase()}|${url}`;
-              if (!sourcesMap.has(dedupeKey)) {
-                sourcesMap.set(dedupeKey, {
-                  title,
-                  url,
-                  isOfficialGoogle: isOfficialGoogleSource(url, title)
-                });
-              }
-            }
+            addCitationToMap(sourcesMap, ann);
           }
         }
       }
     }
   }
-
-  // Sort official Google sources first
-  const sources = Array.from(sourcesMap.values()).sort(
-    (a, b) => Number(b.isOfficialGoogle) - Number(a.isOfficialGoogle)
-  );
-
-  return {
-    sources,
-    searchQueries: Array.from(queriesSet)
-  };
 };
 
 const LIVE_UPDATE_JSON_SCHEMA = {
@@ -139,7 +179,7 @@ const LIVE_UPDATE_JSON_SCHEMA = {
     summary: {
       type: 'string',
       description:
-        'Kurze, klare deutsche Zusammenfassung (2-3 Sätze), was laut aktuellen offiziellen Google-Quellen neu, umbenannt, geändert oder unverändert ist.'
+        'Kurze, klare deutsche Zusammenfassung (2-3 Sätze), was laut aktuellen offiziellen Google-Quellen in Deutschland neu, umbenannt, geändert oder unverändert ist.'
     },
     aiNotes: {
       type: 'array',
@@ -250,24 +290,13 @@ const summarizeCurrentConfigForResearch = (config: DynamicConfig): string => {
   return JSON.stringify(
     {
       planLabel: config.planLabel,
-      geminiModes: config.geminiModes.map((m) => ({
-        id: m.id,
-        title: m.title,
-        badge: m.badge,
-        executionTier: m.executionTier
-      })),
-      geminiThinkingLevels: config.geminiThinkingLevels.map((l) => ({
-        id: l.id,
-        title: l.title
-      })),
-      geminiTools: config.geminiTools.map((t) => ({
-        id: t.id,
-        title: t.title
-      })),
+      regionLabel: config.regionLabel,
+      geminiModes: config.geminiModes.map((m) => m.title),
+      geminiThinkingLevels: config.geminiThinkingLevels.map((l) => l.title),
+      geminiTools: config.geminiTools.map((t) => t.title),
       notebookTools: config.notebookTools.map((t) => ({
-        id: t.id,
         title: t.title,
-        optionGroups: t.optionGroups
+        options: t.optionGroups.map((g) => `${g.label}: ${g.options.join(', ')}`)
       }))
     },
     null,
@@ -276,14 +305,167 @@ const summarizeCurrentConfigForResearch = (config: DynamicConfig): string => {
 };
 
 /**
+ * Führt Stufe 1 per Streaming aus, sodass Suchanfragen & Quellen live angezeigt werden
+ * und Timeouts / Abbrüche sofort greifen.
+ */
+const runStreamingStage1 = async (
+  ai: GoogleGenAI,
+  researchPrompt: string,
+  useGoogleSearch: boolean,
+  timeoutMs: number,
+  externalSignal: AbortSignal | undefined,
+  onProgress?: (progress: LiveUpdateProgress) => void
+): Promise<{
+  reportText: string;
+  sources: UpdateSource[];
+  searchQueries: string[];
+  timedOutWithPartial: boolean;
+}> => {
+  const timed = createTimedAbort(timeoutMs, externalSignal);
+  const sourcesMap = new Map<string, UpdateSource>();
+  const queriesSet = new Set<string>();
+  let reportText = '';
+  let textStarted = false;
+
+  try {
+    const stream = await ai.interactions.create(
+      {
+        model: ENGINE_MODEL,
+        input: researchPrompt,
+        tools: useGoogleSearch ? [{ type: 'google_search' }] : undefined,
+        generation_config: {
+          thinking_level: 'low',
+          max_output_tokens: 2048
+        },
+        stream: true,
+        automatic_continuation: false,
+        store: false
+      },
+      {
+        retries: { strategy: 'none' },
+        timeout_ms: timeoutMs,
+        fetch_options: { signal: timed.signal }
+      }
+    );
+
+    for await (const event of stream as AsyncIterable<any>) {
+      if (event?.event_type === 'error') {
+        const msg = event?.error?.message || 'Unbekannter Streaming-Fehler der Gemini API.';
+        throw new Error(msg);
+      }
+
+      if (event?.event_type === 'step.start') {
+        const step = event?.step;
+        if (step?.type === 'google_search_call') {
+          const qs: string[] = Array.isArray(step?.arguments?.queries) ? step.arguments.queries : [];
+          qs.forEach((q) => q?.trim() && queriesSet.add(q.trim()));
+          const latestQuery = qs[qs.length - 1];
+          onProgress?.({
+            stage: 1,
+            message: 'Stufe 1/2: Live-Websuche bei Google läuft...',
+            detail: latestQuery ? `Suche: „${latestQuery}“` : undefined
+          });
+        }
+      }
+
+      if (event?.event_type === 'step.delta') {
+        const delta = event?.delta;
+        if (delta?.type === 'google_search_call') {
+          const qs: string[] = Array.isArray(delta?.arguments?.queries)
+            ? delta.arguments.queries
+            : [];
+          qs.forEach((q) => q?.trim() && queriesSet.add(q.trim()));
+          const latestQuery = qs[qs.length - 1];
+          if (latestQuery) {
+            onProgress?.({
+              stage: 1,
+              message: `Stufe 1/2: Live-Websuche (${queriesSet.size} ${
+                queriesSet.size === 1 ? 'Abfrage' : 'Abfragen'
+              })...`,
+              detail: `Suche: „${latestQuery}“`
+            });
+          }
+        } else if (delta?.type === 'text_annotation_delta' && Array.isArray(delta?.annotations)) {
+          for (const ann of delta.annotations) {
+            addCitationToMap(sourcesMap, ann);
+          }
+          onProgress?.({
+            stage: 1,
+            message: 'Stufe 1/2: Werte offizielle Quellen aus...',
+            detail: `${sourcesMap.size} ${sourcesMap.size === 1 ? 'Quelle' : 'Quellen'} erfasst`
+          });
+        } else if (delta?.type === 'text' && typeof delta?.text === 'string') {
+          reportText += delta.text;
+          if (!textStarted) {
+            textStarted = true;
+            onProgress?.({
+              stage: 1,
+              message: useGoogleSearch
+                ? 'Stufe 1/2: Fasse Web-Recherche zusammen...'
+                : 'Stufe 1/2: Prüfe aktuellen Stand (Gemini 4 Wissen)...',
+              detail:
+                sourcesMap.size > 0
+                  ? `${sourcesMap.size} Quellen gefunden`
+                  : queriesSet.size > 0
+                  ? `${queriesSet.size} Suchanfragen abgeschlossen`
+                  : undefined
+            });
+          }
+        }
+      }
+
+      if (event?.event_type === 'interaction.completed') {
+        const steps = Array.isArray(event?.interaction?.steps) ? event.interaction.steps : [];
+        mergeStepsIntoMetadata(steps, sourcesMap, queriesSet);
+      }
+    }
+
+    const sources = Array.from(sourcesMap.values()).sort(
+      (a, b) => Number(b.isOfficialGoogle) - Number(a.isOfficialGoogle)
+    );
+
+    return {
+      reportText: reportText.trim(),
+      sources,
+      searchQueries: Array.from(queriesSet),
+      timedOutWithPartial: false
+    };
+  } catch (err) {
+    if (timed.isUserAborted()) {
+      throw new UpdateCancelledError();
+    }
+    // If search timed out AFTER we already streamed a usable report, salvage it gracefully!
+    if (timed.didTimeout() && reportText.trim().length >= 250) {
+      const sources = Array.from(sourcesMap.values()).sort(
+        (a, b) => Number(b.isOfficialGoogle) - Number(a.isOfficialGoogle)
+      );
+      return {
+        reportText: reportText.trim(),
+        sources,
+        searchQueries: Array.from(queriesSet),
+        timedOutWithPartial: true
+      };
+    }
+    if (timed.didTimeout()) {
+      const timeoutErr = new Error('STAGE1_TIMEOUT');
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    timed.cleanup();
+  }
+};
+
+/**
  * 2-Stufen Live-Update Engine:
- * Stufe 1: Offizielle Google-Recherche via Google Search Grounding (mit sauberem Free-Tier-Fallback)
- * Stufe 2: Striktes JSON-Schema-Structuring + Validierung + Programmatischer Diff
+ * Stufe 1: Schnelle Streaming-Recherche via Google Search Grounding (max. 45s, abbrechbar, sauberer Fallback)
+ * Stufe 2: Striktes JSON-Schema-Structuring (max. 45s, abbrechbar) + Programmatischer Diff
  */
 export const runLiveConfigUpdate = async (
   apiKey: string,
   currentConfig: DynamicConfig,
-  onProgress?: (progress: LiveUpdateProgress) => void
+  onProgress?: (progress: LiveUpdateProgress) => void,
+  externalSignal?: AbortSignal
 ): Promise<UpdateProposal> => {
   if (!apiKey.trim()) {
     throw new Error('Kein Gemini API Key hinterlegt.');
@@ -293,40 +475,32 @@ export const runLiveConfigUpdate = async (
   const today = new Date().toISOString().slice(0, 10);
   const currentSnapshot = summarizeCurrentConfigForResearch(currentConfig);
 
-  // --- STUFE 1: Live-Recherche ---
+  console.info('[LiveUpdate] Starte 2-Stufen-Prüfung (Deutschland / Google AI Pro)...');
+
+  // --- STUFE 1: Schnelle Live-Recherche (Streaming) ---
   onProgress?.({
     stage: 1,
-    message: 'Stufe 1/2: Recherchiere offizielle Google-Quellen (Fokus: Deutschland / Google AI Pro)...'
+    message: 'Stufe 1/2: Starte Google-Websuche (Fokus: Deutschland · Google AI Pro)...'
   });
 
   const researchPrompt = `Heute ist der ${today}.
-Du bist ein präziser Recherche-Analyst für offizielle Google-KI-Produkte in DEUTSCHLAND.
-Recherchiere den AKTUELLEN, OFFIZIELLEN Stand für zwei Google-Produkte:
-A) **Google Gemini Web-App (gemini.google.com)** – AUSSCHLIESSLICH für **Google AI Pro** Abonnenten in **DEUTSCHLAND (DE / EU / EWR)** (schließe Ultra-only Modelle/Features explizit aus!).
-B) **Gemini Notebook (ehemals NotebookLM)** – AUSSCHLIESSLICH Funktionen, Studio-Formate & Anpassungsoptionen, die in **DEUTSCHLAND (DE / EU / EWR)** für Google AI Pro freigeschaltet sind.
+Prüfe kurz und präzise den AKTUELLEN offiziellen Stand in **DEUTSCHLAND (DE / EU / EWR)** für:
+A) **Google Gemini Web-App (gemini.google.com)** – NUR **Google AI Pro** (keine Ultra-only Modelle wie Carbon, keine US-only/EWR-gesperrten Features!).
+B) **Gemini Notebook (ehem. NotebookLM)** – Studio-Formate & Anpassungsoptionen in **Deutschland (Google AI Pro)**.
 
-STRENGE REGIONAL- & QUELLENREGELN (ZWINGEND):
-1. **NUR DEUTSCHLAND-VERFÜGBARE FUNKTIONEN:** Prüfe bei JEDEM Modell, Tool und Studio-Format ausdrücklich die Verfügbarkeit in **Deutschland / der EU / im EWR**!
-   - Schließe STRIKT alle US-only-, UK-only-, nur auf Englisch beschränkten Labs-/Preview-Features oder im EWR gesperrten Funktionen aus (z. B. automatisierte KI-Telefonanrufe, US-only Chrome Auto-Browsing, US-only Personal Intelligence / Tasks, im EWR blockierte Video-Upload-Bearbeitung oder Google-AI-Ultra-exklusive Modelle wie Gemini 4 Carbon).
-   - Wenn für ein neu angekündigtes Feature NICHT klar belegt ist, dass es bereits in Deutschland / im EWR ausgerollt wurde, nimm es NICHT als aktives Feature auf (erwähne es höchstens kurz als Randnotiz "noch nicht in DE verfügbar").
-2. **OFFIZIELLE QUELLEN:** Bevorzuge strikt offizielle Google-Quellen: support.google.com (insbesondere deutsche Hilfeseiten & Länderverfügbarkeitslisten), blog.google, ai.google.dev, deepmind.google, workspace.google.com, gemini.google, notebook.google / notebooklm.google. Ignoriere unbestätigte Gerüchte oder Influencer-Tipps.
+EFFIZIENZ- & QUELLENREGELN:
+- Führe **maximal 3–4 kurze, gezielte Suchanfragen** durch (bevorzugt support.google.com, blog.google, ai.google.dev, deepmind.google).
+- Schließe STRIKT alle US-only-, UK-only-, EWR-gesperrten oder Ultra-exklusiven Funktionen aus.
+- Antworte **extrem kompakt im Stichpunkt-Format (max. 450 Wörter)** für diese 5 Punkte im Vergleich zu unserem aktuellen Stand:
+  1. Gemini Modelle/Modi (DE, Google AI Pro)
+  2. Gemini Denk-Tiefe / Thinking-Levels
+  3. Gemini Tools (DE, Google AI Pro)
+  4. Gemini Notebook Studio-Formate & deren Optionen (DE, Google AI Pro)
+  5. Offizielle Google Prompting-Regeln (nur falls es echte Neuerungen für Gemini oder Notebook gibt)
+- Benenne pro Punkt kurz: "Unverändert" ODER konkret "Neu / Umbenannt / Geändert / Entfernt".
 
-Prüfe konkret folgende 5 Bereiche für **Deutschland + Google AI Pro** und vergleiche sie mit unserem AKTUELLEN Konfigurations-Stand unten:
-1. **Gemini Modelle / Modi (Google AI Pro in DE)**: Wie heißen die aktuell in Deutschland auswählbaren Modelle/Modi auf gemini.google.com für Google AI Pro? Gab es Umbenennungen, neue Modelle oder entfernte Modi?
-2. **Gemini Denk-Tiefe / Thinking-Levels (in DE)**: Welche Thinking-/Reasoning-Stufen (z. B. Low, Medium, High, xHigh) existieren aktuell?
-3. **Gemini Werkzeuge (Tools in Google AI Pro in DE)**: Welche Werkzeuge sind in Deutschland direkt auf gemini.google.com verfügbar (z. B. Standard-Chat, Deep Research, Canvas, Bild erstellen, Video erstellen [Text/Bild-zu-Video], Musik erstellen, Lernhilfe, Gems / Skills)? Ist ein echtes neues, in Deutschland freigeschaltetes Tool hinzugekommen, umbenannt oder entfernt worden?
-4. **Gemini Notebook (ehem. NotebookLM) Studio-Inhalte & Optionen (in DE)**: Welche Studio-Tools sind in Deutschland für Google AI Pro nutzbar (Audio-Zusammenfassung, Videoübersicht, Infografik, Präsentation, Berichte, Mindmap, Karteikarten, Quiz, Datentabelle, Datenanalyse & Code, Quellen-Chat oder neue in DE verfügbare Studio-Formate)? Welche echten Anpassungsoptionen bieten diese Tools heute?
-5. **Offizielle Google Prompting Best Practices**: Was sind die aktuellsten offiziellen Google-Empfehlungen für:
-   - Gemini Prompting (inkl. Reasoning-/Thinking-Modelle, Struktur, Delimiter, Multimodal)
-   - Gemini Notebook / NotebookLM Prompting (Source-Grounding, Studio-Steuerung / Producer Notes, Zitate)
-
-AKTUELLER STAND IN UNSERER APP (zum Vergleich):
-${currentSnapshot}
-
-Erstelle einen strukturierten, faktenbasierten Recherche-Bericht auf Deutsch. Benenne klar:
-- Was sich für Nutzer in **Deutschland (Google AI Pro)** gegenüber dem aktuellen Stand wirklich geändert hat (Neu / Umbenannt / Aktualisiert / Entfernt)
-- Welche US-only/Ultra-Features bewusst ausgeschlossen wurden
-- Was unverändert geblieben ist.`;
+AKTUELLER STAND IN DER APP:
+${currentSnapshot}`;
 
   let researchReport = '';
   let sources: UpdateSource[] = [];
@@ -334,48 +508,57 @@ Erstelle einen strukturierten, faktenbasierten Recherche-Bericht auf Deutsch. Be
   let usedWebSearch = true;
   let fallbackNotice: string | undefined;
 
+  const t1Start = performance.now();
   try {
-    const searchInteraction = await ai.interactions.create({
-      model: ENGINE_MODEL,
-      input: researchPrompt,
-      tools: [{ type: 'google_search' }],
-      generation_config: {
-        thinking_level: 'medium'
-      },
-      store: false
-    });
-
-    researchReport = (searchInteraction.output_text || '').trim();
-    const extracted = extractCitationsAndQueries(searchInteraction);
-    sources = extracted.sources;
-    searchQueries = extracted.searchQueries;
+    const stage1 = await runStreamingStage1(
+      ai,
+      researchPrompt,
+      true,
+      STAGE1_SEARCH_TIMEOUT_MS,
+      externalSignal,
+      onProgress
+    );
+    researchReport = stage1.reportText;
+    sources = stage1.sources;
+    searchQueries = stage1.searchQueries;
     usedWebSearch = true;
+    console.info(
+      `[LiveUpdate] Stufe 1 abgeschlossen in ${Math.round(performance.now() - t1Start)}ms (${sources.length} Quellen, ${searchQueries.length} Suchanfragen).`
+    );
   } catch (err) {
-    // Auth errors must surface immediately
+    if (err instanceof UpdateCancelledError || externalSignal?.aborted) {
+      throw new UpdateCancelledError();
+    }
+
     const errText = formatApiError(err);
     if (errText.includes('API Key ungültig')) {
       throw new Error(errText);
     }
 
-    if (isSearchGroundingUnsupportedError(err)) {
+    const isTimeout = err instanceof Error && err.message === 'STAGE1_TIMEOUT';
+    if (isTimeout || isSearchGroundingUnsupportedError(err)) {
       usedWebSearch = false;
-      fallbackNotice =
-        'Google Search Grounding ist für diesen API Key nicht freigeschaltet (erfordert Paid Tier in Google AI Studio, inkl. 5.000 kostenlose Suchanfragen/Monat). Der Abgleich erfolgte daher auf Basis des aktuellen Modellwissens von Gemini 4 Hydrogen.';
+      fallbackNotice = isTimeout
+        ? 'Die Live-Google-Suche hat nach 45 Sekunden nicht rechtzeitig geantwortet (Timeout). Der Abgleich erfolgte daher direkt auf Basis des aktuellen Wissens von Gemini 4 Hydrogen – du kannst die Live-Suche jederzeit erneut starten.'
+        : 'Google Search Grounding ist für diesen API Key nicht freigeschaltet (erfordert Paid Tier in Google AI Studio, inkl. 5.000 kostenlose Suchanfragen/Monat). Der Abgleich erfolgte daher auf Basis des aktuellen Modellwissens von Gemini 4 Hydrogen.';
 
+      console.warn('[LiveUpdate] Stufe 1 Fallback ohne Websuche:', err);
       onProgress?.({
         stage: 1,
-        message: 'Stufe 1/2: Live-Suche nicht verfügbar – prüfe mit aktuellem Gemini 4 Wissen...'
+        message: isTimeout
+          ? 'Stufe 1/2: Websuche-Timeout – prüfe direkt mit Gemini 4 Wissen...'
+          : 'Stufe 1/2: Live-Suche nicht verfügbar – prüfe mit Gemini 4 Wissen...'
       });
 
-      const fallbackInteraction = await ai.interactions.create({
-        model: ENGINE_MODEL,
-        input: researchPrompt,
-        generation_config: {
-          thinking_level: 'medium'
-        },
-        store: false
-      });
-      researchReport = (fallbackInteraction.output_text || '').trim();
+      const fallbackStage1 = await runStreamingStage1(
+        ai,
+        researchPrompt,
+        false,
+        STAGE1_FALLBACK_TIMEOUT_MS,
+        externalSignal,
+        onProgress
+      );
+      researchReport = fallbackStage1.reportText;
     } else {
       throw new Error(`Fehler bei Stufe 1 (Recherche): ${errText}`);
     }
@@ -385,10 +568,15 @@ Erstelle einen strukturierten, faktenbasierten Recherche-Bericht auf Deutsch. Be
     throw new Error('Die Recherche lieferte keine auswertbaren Ergebnisse zurück.');
   }
 
+  if (externalSignal?.aborted) {
+    throw new UpdateCancelledError();
+  }
+
   // --- STUFE 2: Striktes Schema-Structuring ---
   onProgress?.({
     stage: 2,
-    message: 'Stufe 2/2: Strukturiere Änderungen & erstelle Vergleichsvorschau...'
+    message: 'Stufe 2/2: Strukturiere Änderungen & erstelle Vergleichsvorschau...',
+    detail: sources.length > 0 ? `${sources.length} Quellen übernommen` : undefined
   });
 
   const synthesisPrompt = `Du überführst den folgenden Recherche-Bericht in die strukturierte JSON-Konfiguration für den "Google AI Prompt Architect" (Sprache der UI: Deutsch, Region: AUSSCHLIESSLICH Deutschland / EU / EWR, Ziel-Abo: Google AI Pro).
@@ -396,7 +584,7 @@ Erstelle einen strukturierten, faktenbasierten Recherche-Bericht auf Deutsch. Be
 WICHTIGE REGELN:
 1. **STRIKTER DEUTSCHLAND-FILTER:** Übernimm AUSSCHLIESSLICH Modelle, Tools und Notebook-Studio-Optionen, die in **Deutschland (DE / EU / EWR)** offiziell für Google AI Pro verfügbar sind! Entferne oder ignoriere strikt alle US-only-, UK-only-, EWR-gesperrten oder Google-AI-Ultra-exklusiven Features. Nutze natürliche deutsche UI-Bezeichnungen.
 2. **ECHTE UPDATES STATT STARRER DEFAULTS:** Wenn der Recherche-Bericht belegt, dass ein in Deutschland verfügbares Modell/Modus, Thinking-Level, Tool oder eine Notebook-Studio-Option umbenannt, neu freigeschaltet, im Aufbau verändert oder entfernt wurde, übernimm diese Änderung exakt!
-3. **KEINE SCHEIN-ÄNDERUNGEN:** Wenn ein Element aus der bestehenden Konfiguration unverändert aktuell und in Deutschland verfügbar ist, behalte dessen exakte \`id\` und \`title\` bei, damit im Diff nur echte Änderungen erscheinen!
+3. **KEINE SCHEIN-ÄNDERUNGEN:** Wenn ein Element aus der bestehenden Konfiguration unverändert aktuell und in Deutschland verfügbar ist, behalte dessen exakte \`id\`, \`title\`, \`description\` und \`optionGroups\` bei, damit im Diff nur echte Änderungen erscheinen!
 4. **STRIKTE TRENNUNG:** Mische niemals Gemini-Tools in \`notebookTools\` (z.B. gehört Deep Research zu Gemini) und niemals Ultra-only Features in Google AI Pro.
 5. **OPTIONEN NUR WENN REAL:** Erfinde für Notebook-Studio-Tools keine Optionen, die es dort nicht gibt (z.B. Mindmap hat leeres \`optionGroups: []\`, falls keine Studio-Optionen existieren).
 6. **GETRENNTE REGELWERKE:**
@@ -421,26 +609,45 @@ ${JSON.stringify(
 RECHERCHE-BERICHT (Stufe 1):
 ${researchReport}`;
 
-  let structuredInteraction;
+  const stage2Timed = createTimedAbort(STAGE2_TIMEOUT_MS, externalSignal);
+  const t2Start = performance.now();
+  let rawJsonText = '';
+
   try {
-    structuredInteraction = await ai.interactions.create({
-      model: ENGINE_MODEL,
-      input: synthesisPrompt,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: LIVE_UPDATE_JSON_SCHEMA
+    const structuredInteraction = await ai.interactions.create(
+      {
+        model: ENGINE_MODEL,
+        input: synthesisPrompt,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: LIVE_UPDATE_JSON_SCHEMA
+        },
+        generation_config: {
+          thinking_level: 'low'
+        },
+        automatic_continuation: false,
+        store: false
       },
-      generation_config: {
-        thinking_level: 'low'
-      },
-      store: false
-    });
+      {
+        retries: { strategy: 'none' },
+        timeout_ms: STAGE2_TIMEOUT_MS,
+        fetch_options: { signal: stage2Timed.signal }
+      }
+    );
+    rawJsonText = (structuredInteraction.output_text || '').trim();
+    console.info(
+      `[LiveUpdate] Stufe 2 abgeschlossen in ${Math.round(performance.now() - t2Start)}ms.`
+    );
   } catch (err) {
+    if (stage2Timed.isUserAborted()) {
+      throw new UpdateCancelledError();
+    }
     throw new Error(`Fehler bei Stufe 2 (Strukturierung): ${formatApiError(err)}`);
+  } finally {
+    stage2Timed.cleanup();
   }
 
-  const rawJsonText = (structuredInteraction.output_text || '').trim();
   if (!rawJsonText) {
     throw new Error('Stufe 2 lieferte kein JSON-Ergebnis zurück.');
   }
@@ -455,7 +662,7 @@ ${researchReport}`;
   const summary =
     typeof parsedPayload.summary === 'string' && parsedPayload.summary.trim()
       ? parsedPayload.summary.trim()
-      : 'Prüfung auf aktuelle Google-Standards abgeschlossen.';
+      : 'Prüfung auf aktuelle Google-Standards (Deutschland · Google AI Pro) abgeschlossen.';
 
   const aiNotes = Array.isArray(parsedPayload.aiNotes)
     ? parsedPayload.aiNotes.filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
@@ -593,16 +800,25 @@ ${config.notebookRules}
     }
   }
 
+  const timed = createTimedAbort(PROMPT_GEN_TIMEOUT_MS);
   try {
-    const interaction = await ai.interactions.create({
-      model: ENGINE_MODEL,
-      system_instruction: systemInstruction,
-      input: inputBlocks,
-      generation_config: {
-        thinking_level: thinkingLevel
+    const interaction = await ai.interactions.create(
+      {
+        model: ENGINE_MODEL,
+        system_instruction: systemInstruction,
+        input: inputBlocks,
+        generation_config: {
+          thinking_level: thinkingLevel
+        },
+        automatic_continuation: false,
+        store: false
       },
-      store: false
-    });
+      {
+        retries: { strategy: 'none' },
+        timeout_ms: PROMPT_GEN_TIMEOUT_MS,
+        fetch_options: { signal: timed.signal }
+      }
+    );
 
     const text = (interaction.output_text || '').trim();
     if (!text) {
@@ -611,6 +827,8 @@ ${config.notebookRules}
     return text;
   } catch (err) {
     throw new Error(formatApiError(err));
+  } finally {
+    timed.cleanup();
   }
 };
 
@@ -623,19 +841,30 @@ export const shortenPromptToLimit = async (
   apiKey: string
 ): Promise<string> => {
   const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
+  const timed = createTimedAbort(35_000);
   try {
-    const interaction = await ai.interactions.create({
-      model: ENGINE_MODEL,
-      system_instruction: `Du kürzt Prompts verlustarm und präzise. Behalte alle wichtigen Anforderungen, Quellen-Regeln und Stilvorgaben bei, aber bleibe ZWINGEND unter ${maxChars} Zeichen (inkl. Leerzeichen). Gib NUR den gekürzten Prompt zurück.`,
-      input: `Kürze folgenden Prompt auf maximal ${maxChars} Zeichen (aktuell ${promptText.length} Zeichen):\n\n${promptText}`,
-      generation_config: {
-        thinking_level: 'low'
+    const interaction = await ai.interactions.create(
+      {
+        model: ENGINE_MODEL,
+        system_instruction: `Du kürzt Prompts verlustarm und präzise. Behalte alle wichtigen Anforderungen, Quellen-Regeln und Stilvorgaben bei, aber bleibe ZWINGEND unter ${maxChars} Zeichen (inkl. Leerzeichen). Gib NUR den gekürzten Prompt zurück.`,
+        input: `Kürze folgenden Prompt auf maximal ${maxChars} Zeichen (aktuell ${promptText.length} Zeichen):\n\n${promptText}`,
+        generation_config: {
+          thinking_level: 'low'
+        },
+        automatic_continuation: false,
+        store: false
       },
-      store: false
-    });
+      {
+        retries: { strategy: 'none' },
+        timeout_ms: 35_000,
+        fetch_options: { signal: timed.signal }
+      }
+    );
     return (interaction.output_text || '').trim() || promptText;
   } catch (err) {
     throw new Error(formatApiError(err));
+  } finally {
+    timed.cleanup();
   }
 };
 
@@ -653,29 +882,40 @@ export const transcribeAudio = async (
 
   const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
   const cleanMime = mimeType.split(';')[0] || 'audio/webm';
+  const timed = createTimedAbort(45_000);
 
   try {
-    const interaction = await ai.interactions.create({
-      model: ENGINE_MODEL,
-      input: [
-        {
-          type: 'text',
-          text: 'Erstelle ein präzises Transkript dieser Sprachaufnahme in der gesprochenen Sprache. Entferne offensichtliche Fülllaute, aber verändere keinen Inhalt. Gib ausschließlich den transkribierten Text zurück.'
+    const interaction = await ai.interactions.create(
+      {
+        model: ENGINE_MODEL,
+        input: [
+          {
+            type: 'text',
+            text: 'Erstelle ein präzises Transkript dieser Sprachaufnahme in der gesprochenen Sprache. Entferne offensichtliche Fülllaute, aber verändere keinen Inhalt. Gib ausschließlich den transkribierten Text zurück.'
+          },
+          {
+            type: 'audio',
+            data: base64Audio,
+            mime_type: cleanMime
+          }
+        ],
+        generation_config: {
+          thinking_level: 'low'
         },
-        {
-          type: 'audio',
-          data: base64Audio,
-          mime_type: cleanMime
-        }
-      ],
-      generation_config: {
-        thinking_level: 'low'
+        automatic_continuation: false,
+        store: false
       },
-      store: false
-    });
+      {
+        retries: { strategy: 'none' },
+        timeout_ms: 45_000,
+        fetch_options: { signal: timed.signal }
+      }
+    );
 
     return (interaction.output_text || '').trim();
   } catch (err) {
     throw new Error(formatApiError(err));
+  } finally {
+    timed.cleanup();
   }
 };

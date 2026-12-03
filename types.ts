@@ -108,6 +108,7 @@ export interface UpdateProposal {
 export interface LiveUpdateProgress {
   stage: 1 | 2;
   message: string;
+  detail?: string;
 }
 
 export interface PromptGenerationRequest {
