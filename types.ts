@@ -58,6 +58,7 @@ export interface UpdateSource {
 export interface DynamicConfig {
   schemaVersion: number;
   planLabel: string;
+  regionLabel: string;
   geminiModes: GeminiMode[];
   geminiThinkingLevels: GeminiThinkingLevel[];
   geminiTools: GeminiTool[];

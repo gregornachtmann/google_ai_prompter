@@ -112,15 +112,15 @@ export const DEFAULT_GEMINI_TOOLS: GeminiTool[] = [
     id: 'video-erstellen',
     title: 'Video erstellen',
     description:
-      'Generiere eindrucksvolle Videoclips aus Textbeschreibungen oder Referenzbildern (Veo / Gemini Omni).',
+      'Generiere eindrucksvolle Videoclips aus Textbeschreibungen oder Referenzbildern (Veo / Gemini Omni – Text- & Bild-zu-Video in DE).',
     promptGuidance:
-      'Beschreibe Szene, Handlung/Bewegungsablauf, Kameraführung (z. B. langsame Kamerafahrt, Drohne, Close-up), Lichtstimmung, visuellen Stil, Tempo und Sound-/Atmosphärenhinweise.'
+      'Beschreibe Szene, Handlung/Bewegungsablauf, Kameraführung (z. B. langsame Kamerafahrt, Drohne, Close-up), Lichtstimmung, visuellen Stil, Tempo und Sound-/Atmosphärenhinweise. Formuliere für Text-zu-Video oder Bild-zu-Video (keine EWR-eingeschränkte Video-Upload-Bearbeitung voraussetzen).'
   },
   {
     id: 'musik-erstellen',
     title: 'Musik erstellen',
     description:
-      'Erstelle maßgeschneiderte Audio-Tracks, Jingles oder Hintergrundmusik (Lyria).',
+      'Erstelle maßgeschneiderte Audio-Tracks, Jingles oder Hintergrundmusik direkt in Gemini (Lyria, in DE ab 18 Jahren verfügbar).',
     promptGuidance:
       'Spezifiziere Genre, Stimmung, Tempo (BPM), Instrumentierung, Aufbau (Intro/Hook/Outro), Gesang vs. Instrumental und den geplanten Verwendungszweck.'
   },
@@ -134,9 +134,9 @@ export const DEFAULT_GEMINI_TOOLS: GeminiTool[] = [
   },
   {
     id: 'skills-gems',
-    title: 'Skills / Gems',
+    title: 'Gems / Skills',
     description:
-      'Wiederverwendbare, benutzerdefinierte KI-Assistenten mit dauerhaften System-Instruktionen für wiederkehrende Aufgaben.',
+      'Wiederverwendbare, benutzerdefinierte KI-Experten mit dauerhaften System-Instruktionen für wiederkehrende Aufgaben.',
     promptGuidance:
       'Schreibe eine wiederverwendbare System-Instruktion mit klarer Rolle, festen Arbeitsabläufen, Ein-/Ausgaberegeln, Leitplanken und Rückfrage-Logik.'
   }
@@ -396,6 +396,7 @@ export const DEFAULT_SOURCES: UpdateSource[] = [
 export const createDefaultConfig = (): DynamicConfig => ({
   schemaVersion: CURRENT_SCHEMA_VERSION,
   planLabel: 'Google AI Pro',
+  regionLabel: 'Deutschland (DE / EU)',
   geminiModes: DEFAULT_GEMINI_MODES.map((m) => ({ ...m })),
   geminiThinkingLevels: DEFAULT_GEMINI_THINKING_LEVELS.map((l) => ({ ...l })),
   geminiTools: DEFAULT_GEMINI_TOOLS.map((t) => ({ ...t })),
@@ -408,8 +409,9 @@ export const createDefaultConfig = (): DynamicConfig => ({
   })),
   geminiRules: DEFAULT_GEMINI_RULES,
   notebookRules: DEFAULT_NOTEBOOK_RULES,
-  lastUpdated: 'Standard-Stand (Dezember 2026)',
+  lastUpdated: 'Standard-Stand (Dezember 2026 · DE)',
   sources: DEFAULT_SOURCES.map((s) => ({ ...s })),
-  lastUpdateSummary: 'Kuratierte Defaults für Google AI Pro (Gemini 4 & Gemini Notebook Studio).',
+  lastUpdateSummary:
+    'Kuratierte Defaults ausschließlich für in Deutschland verfügbare Funktionen (Google AI Pro & Gemini Notebook Studio).',
   usedWebSearch: false
 });

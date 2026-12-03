@@ -45,7 +45,10 @@ export const loadStoredConfig = (): DynamicConfig => {
     if (!raw) return createDefaultConfig();
     const parsed = JSON.parse(raw);
     if (isValidConfigV2(parsed)) {
-      return parsed;
+      return {
+        ...parsed,
+        regionLabel: parsed.regionLabel || 'Deutschland (DE / EU)'
+      };
     }
     return createDefaultConfig();
   } catch (err) {

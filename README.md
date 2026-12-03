@@ -4,7 +4,8 @@ Ein Prompt-Generator für **Google Gemini (Google AI Pro)** und **Gemini Noteboo
 
 ## Highlights
 
-- **Zwei Plattformen, getrennte Regelwerke:** Optimierte Prompts für `gemini.google.com` (Google AI Pro) und `Gemini Notebook` (Studio-Formate + Quellen-Chat) mit jeweils eigenen, offiziellen Google-Prompting-Regeln.
+- **Fokus auf Deutschland & Google AI Pro:** Es werden ausschließlich Funktionen, Modelle, Tools und Studio-Optionen abgebildet, die in **Deutschland (DE / EU / EWR)** im Google-AI-Pro-Abo verfügbar sind (keine US-only-, EWR-gesperrten oder Ultra-exklusiven Features).
+- **Zwei Plattformen, getrennte Regelwerke:** Optimierte Prompts für `gemini.google.com` (Google AI Pro, DE) und `Gemini Notebook` (Studio-Formate + Quellen-Chat) mit jeweils eigenen, offiziellen Google-Prompting-Regeln.
 - **Dynamische Oberfläche:** Gemini-Modelle/Modi, Denk-Tiefen (`Low`, `Medium`, `High`, `xHigh`), Gemini-Tools sowie Gemini Notebook Studio-Inhalte samt Anpassungsoptionen sind vollständig datengetrieben statt fest einprogrammiert.
 - **2-Stufen-Live-Update mit Diff-Vorschau:**
   1. **Stufe 1:** Live-Recherche über die moderne Gemini Interactions API (`gemini-4-hydrogen`) mit Google Search Grounding (inkl. Quellen-Extraktion und sauberem Fallback für Free-Tier-Keys).

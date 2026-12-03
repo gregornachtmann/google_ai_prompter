@@ -501,7 +501,7 @@ const App: React.FC = () => {
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:text-indigo-600 hover:border-indigo-300 rounded-xl text-xs font-bold shadow-sm transition-all ${
                 isUpdatingConfig ? 'opacity-75 cursor-not-allowed' : ''
               }`}
-              title="Recherchiert aktuelle Google AI Pro & Gemini Notebook Features und zeigt Änderungen vorab im Vergleich"
+              title="Recherchiert aktuelle in Deutschland verfügbare Google AI Pro & Gemini Notebook Features und zeigt Änderungen vorab im Vergleich"
             >
               <RefreshCw size={14} className={isUpdatingConfig ? 'animate-spin text-indigo-600' : ''} />
               <span>
@@ -617,7 +617,9 @@ const App: React.FC = () => {
         <header className="text-center space-y-2">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-100 text-indigo-700 text-xs font-semibold">
             <Sparkles size={12} />
-            <span>{appConfig.planLabel} · Dynamisch aktualisierbar</span>
+            <span>
+              {appConfig.planLabel} · {appConfig.regionLabel} · Dynamisch aktualisierbar
+            </span>
           </div>
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900">
             Google AI <span className="gradient-text">Prompt Architect</span>

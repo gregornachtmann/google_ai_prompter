@@ -178,6 +178,7 @@ export const sanitizeProposedConfig = (
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     planLabel: 'Google AI Pro',
+    regionLabel: 'Deutschland (DE / EU)',
     geminiModes: cleanModes.length > 0 ? cleanModes : fallback.geminiModes,
     geminiThinkingLevels: cleanThinkingLevels,
     geminiTools: cleanGeminiTools.length > 0 ? cleanGeminiTools : fallback.geminiTools,

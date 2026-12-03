@@ -149,7 +149,7 @@ const LIVE_UPDATE_JSON_SCHEMA = {
     geminiModes: {
       type: 'array',
       description:
-        'Aktuelle Modell-/Modus-Auswahl in der Gemini Web-App (gemini.google.com) für Google AI Pro (OHNE Ultra-only Modelle).',
+        'Aktuelle Modell-/Modus-Auswahl in der Gemini Web-App (gemini.google.com) für Google AI Pro in DEUTSCHLAND (DE / EU) – OHNE Ultra-only und OHNE US-only Modelle.',
       items: {
         type: 'object',
         properties: {
@@ -166,7 +166,7 @@ const LIVE_UPDATE_JSON_SCHEMA = {
     geminiThinkingLevels: {
       type: 'array',
       description:
-        'Aktuelle Denk-Tiefen / Thinking-Levels für Gemini (z.B. Standard (Auto), Low, Medium, High, xHigh). Leeres Array nur, falls Google diese komplett abgeschafft hat.',
+        'Aktuelle in Deutschland (DE / EU) verfügbare Denk-Tiefen / Thinking-Levels für Gemini (z.B. Standard (Auto), Low, Medium, High, xHigh). Leeres Array nur, falls Google diese komplett abgeschafft hat.',
       items: {
         type: 'object',
         properties: {
@@ -181,7 +181,7 @@ const LIVE_UPDATE_JSON_SCHEMA = {
     geminiTools: {
       type: 'array',
       description:
-        'Aktuelle Werkzeuge in der Gemini Web-App (gemini.google.com) für Google AI Pro (inkl. Standard-Chat).',
+        'Aktuelle in DEUTSCHLAND (DE / EU / EWR) offiziell freigeschaltete Werkzeuge in der Gemini Web-App (gemini.google.com) für Google AI Pro (inkl. Standard-Chat). Keine US-only oder im EWR gesperrten Funktionen!',
       items: {
         type: 'object',
         properties: {
@@ -196,7 +196,7 @@ const LIVE_UPDATE_JSON_SCHEMA = {
     notebookTools: {
       type: 'array',
       description:
-        'Aktuelle Studio-Formate & Chat in Gemini Notebook (ehem. NotebookLM) mit ihren real existierenden Anpassungsoptionen.',
+        'Aktuelle in DEUTSCHLAND (DE / EU / EWR) für Google AI Pro verfügbare Studio-Formate & Chat in Gemini Notebook (ehem. NotebookLM) mit ihren real existierenden Anpassungsoptionen.',
       items: {
         type: 'object',
         properties: {
@@ -296,23 +296,26 @@ export const runLiveConfigUpdate = async (
   // --- STUFE 1: Live-Recherche ---
   onProgress?.({
     stage: 1,
-    message: 'Stufe 1/2: Recherchiere offizielle Google-Quellen zu Gemini & Gemini Notebook...'
+    message: 'Stufe 1/2: Recherchiere offizielle Google-Quellen (Fokus: Deutschland / Google AI Pro)...'
   });
 
   const researchPrompt = `Heute ist der ${today}.
-Du bist ein präziser Recherche-Analyst für offizielle Google-KI-Produkte.
+Du bist ein präziser Recherche-Analyst für offizielle Google-KI-Produkte in DEUTSCHLAND.
 Recherchiere den AKTUELLEN, OFFIZIELLEN Stand für zwei Google-Produkte:
-A) **Google Gemini Web-App (gemini.google.com)** – AUSSCHLIESSLICH für **Google AI Pro** Abonnenten (schließe Ultra-only Modelle/Features explizit aus!).
-B) **Gemini Notebook (ehemals NotebookLM)** – insbesondere das Studio-Panel und seine Ausgabe-Formate & Anpassungsoptionen.
+A) **Google Gemini Web-App (gemini.google.com)** – AUSSCHLIESSLICH für **Google AI Pro** Abonnenten in **DEUTSCHLAND (DE / EU / EWR)** (schließe Ultra-only Modelle/Features explizit aus!).
+B) **Gemini Notebook (ehemals NotebookLM)** – AUSSCHLIESSLICH Funktionen, Studio-Formate & Anpassungsoptionen, die in **DEUTSCHLAND (DE / EU / EWR)** für Google AI Pro freigeschaltet sind.
 
-QUELLENREGEL:
-Bevorzuge strikt offizielle Google-Quellen: blog.google, support.google.com, ai.google.dev, deepmind.google, workspace.google.com, gemini.google, notebook.google / notebooklm.google. Ignoriere unbestätigte Gerüchte oder Influencer-Tipps.
+STRENGE REGIONAL- & QUELLENREGELN (ZWINGEND):
+1. **NUR DEUTSCHLAND-VERFÜGBARE FUNKTIONEN:** Prüfe bei JEDEM Modell, Tool und Studio-Format ausdrücklich die Verfügbarkeit in **Deutschland / der EU / im EWR**!
+   - Schließe STRIKT alle US-only-, UK-only-, nur auf Englisch beschränkten Labs-/Preview-Features oder im EWR gesperrten Funktionen aus (z. B. automatisierte KI-Telefonanrufe, US-only Chrome Auto-Browsing, US-only Personal Intelligence / Tasks, im EWR blockierte Video-Upload-Bearbeitung oder Google-AI-Ultra-exklusive Modelle wie Gemini 4 Carbon).
+   - Wenn für ein neu angekündigtes Feature NICHT klar belegt ist, dass es bereits in Deutschland / im EWR ausgerollt wurde, nimm es NICHT als aktives Feature auf (erwähne es höchstens kurz als Randnotiz "noch nicht in DE verfügbar").
+2. **OFFIZIELLE QUELLEN:** Bevorzuge strikt offizielle Google-Quellen: support.google.com (insbesondere deutsche Hilfeseiten & Länderverfügbarkeitslisten), blog.google, ai.google.dev, deepmind.google, workspace.google.com, gemini.google, notebook.google / notebooklm.google. Ignoriere unbestätigte Gerüchte oder Influencer-Tipps.
 
-Prüfe konkret folgende 5 Bereiche und vergleiche sie mit unserem AKTUELLEN Konfigurations-Stand unten:
-1. **Gemini Modelle / Modi (Google AI Pro)**: Wie heißen die aktuell auswählbaren Modelle/Modi in gemini.google.com für Google AI Pro? Gab es Umbenennungen, neue Modelle oder entfernte Modi (z. B. früher Fast/Thinking/Pro -> heute Auto / Hydrogen / Neon o. Ä.)?
-2. **Gemini Denk-Tiefe / Thinking-Levels**: Welche Thinking-/Reasoning-Stufen (z. B. Low, Medium, High, xHigh) existieren aktuell?
-3. **Gemini Werkzeuge (Tools in Google AI Pro)**: Welche Werkzeuge gibt es direkt in der Gemini Web-App (z. B. Standard-Chat, Deep Research, Canvas, Bild erstellen, Video erstellen, Musik erstellen, Lernhilfe, Skills/Gems)? Ist ein echtes neues Tool hinzugekommen, umbenannt oder entfernt worden?
-4. **Gemini Notebook (ehem. NotebookLM) Studio-Inhalte & Optionen**: Welche Studio-Tools existieren aktuell (Audio-Zusammenfassung, Videoübersicht, Infografik, Präsentation, Berichte, Mindmap, Karteikarten, Quiz, Datentabelle, Datenanalyse/Code, Quellen-Chat, oder neue Studio-Formate)? Welche echten Anpassungsoptionen (Format, Länge, Visueller Stil, Ausrichtung, Schwierigkeitsgrad, Sprache usw.) bieten diese Tools heute?
+Prüfe konkret folgende 5 Bereiche für **Deutschland + Google AI Pro** und vergleiche sie mit unserem AKTUELLEN Konfigurations-Stand unten:
+1. **Gemini Modelle / Modi (Google AI Pro in DE)**: Wie heißen die aktuell in Deutschland auswählbaren Modelle/Modi auf gemini.google.com für Google AI Pro? Gab es Umbenennungen, neue Modelle oder entfernte Modi?
+2. **Gemini Denk-Tiefe / Thinking-Levels (in DE)**: Welche Thinking-/Reasoning-Stufen (z. B. Low, Medium, High, xHigh) existieren aktuell?
+3. **Gemini Werkzeuge (Tools in Google AI Pro in DE)**: Welche Werkzeuge sind in Deutschland direkt auf gemini.google.com verfügbar (z. B. Standard-Chat, Deep Research, Canvas, Bild erstellen, Video erstellen [Text/Bild-zu-Video], Musik erstellen, Lernhilfe, Gems / Skills)? Ist ein echtes neues, in Deutschland freigeschaltetes Tool hinzugekommen, umbenannt oder entfernt worden?
+4. **Gemini Notebook (ehem. NotebookLM) Studio-Inhalte & Optionen (in DE)**: Welche Studio-Tools sind in Deutschland für Google AI Pro nutzbar (Audio-Zusammenfassung, Videoübersicht, Infografik, Präsentation, Berichte, Mindmap, Karteikarten, Quiz, Datentabelle, Datenanalyse & Code, Quellen-Chat oder neue in DE verfügbare Studio-Formate)? Welche echten Anpassungsoptionen bieten diese Tools heute?
 5. **Offizielle Google Prompting Best Practices**: Was sind die aktuellsten offiziellen Google-Empfehlungen für:
    - Gemini Prompting (inkl. Reasoning-/Thinking-Modelle, Struktur, Delimiter, Multimodal)
    - Gemini Notebook / NotebookLM Prompting (Source-Grounding, Studio-Steuerung / Producer Notes, Zitate)
@@ -321,7 +324,8 @@ AKTUELLER STAND IN UNSERER APP (zum Vergleich):
 ${currentSnapshot}
 
 Erstelle einen strukturierten, faktenbasierten Recherche-Bericht auf Deutsch. Benenne klar:
-- Was sich gegenüber dem aktuellen Stand wirklich geändert hat (Neu / Umbenannt / Aktualisiert / Entfernt)
+- Was sich für Nutzer in **Deutschland (Google AI Pro)** gegenüber dem aktuellen Stand wirklich geändert hat (Neu / Umbenannt / Aktualisiert / Entfernt)
+- Welche US-only/Ultra-Features bewusst ausgeschlossen wurden
 - Was unverändert geblieben ist.`;
 
   let researchReport = '';
@@ -387,15 +391,16 @@ Erstelle einen strukturierten, faktenbasierten Recherche-Bericht auf Deutsch. Be
     message: 'Stufe 2/2: Strukturiere Änderungen & erstelle Vergleichsvorschau...'
   });
 
-  const synthesisPrompt = `Du überführst den folgenden Recherche-Bericht in die strukturierte JSON-Konfiguration für den "Google AI Prompt Architect" (Sprache der UI: Deutsch, Ziel-Abo: Google AI Pro).
+  const synthesisPrompt = `Du überführst den folgenden Recherche-Bericht in die strukturierte JSON-Konfiguration für den "Google AI Prompt Architect" (Sprache der UI: Deutsch, Region: AUSSCHLIESSLICH Deutschland / EU / EWR, Ziel-Abo: Google AI Pro).
 
 WICHTIGE REGELN:
-1. ECHTE UPDATES STATT STARRER DEFAULTS: Wenn der Recherche-Bericht belegt, dass ein Modell/Modus, Thinking-Level, Tool oder eine Notebook-Studio-Option umbenannt, neu eingeführt, im Aufbau verändert oder entfernt wurde, übernimm diese Änderung exakt!
-2. KEINE SCHEIN-ÄNDERUNGEN: Wenn ein Element aus der bestehenden Konfiguration unverändert aktuell ist, behalte dessen exakte \`id\` und \`title\` bei, damit im Diff nur echte Änderungen erscheinen!
-3. STRIKTE TRENNUNG: Mische niemals Gemini-Tools in \`notebookTools\` (z.B. gehört Deep Research zu Gemini) und niemals Ultra-only Features in Google AI Pro.
-4. OPTIONEN NUR WENN REAL: Erfinde für Notebook-Studio-Tools keine Optionen, die es dort nicht gibt (z.B. Mindmap hat leeres \`optionGroups: []\`, falls keine Studio-Optionen existieren).
-5. GETRENNTE REGELWERKE:
-   - \`geminiRules\`: 6–8 präzise, nummerierte offizielle Google Prompting-Anweisungen (mit \\n) speziell für Gemini (Google AI Pro, Reasoning/Thinking, Multimodal, Struktur).
+1. **STRIKTER DEUTSCHLAND-FILTER:** Übernimm AUSSCHLIESSLICH Modelle, Tools und Notebook-Studio-Optionen, die in **Deutschland (DE / EU / EWR)** offiziell für Google AI Pro verfügbar sind! Entferne oder ignoriere strikt alle US-only-, UK-only-, EWR-gesperrten oder Google-AI-Ultra-exklusiven Features. Nutze natürliche deutsche UI-Bezeichnungen.
+2. **ECHTE UPDATES STATT STARRER DEFAULTS:** Wenn der Recherche-Bericht belegt, dass ein in Deutschland verfügbares Modell/Modus, Thinking-Level, Tool oder eine Notebook-Studio-Option umbenannt, neu freigeschaltet, im Aufbau verändert oder entfernt wurde, übernimm diese Änderung exakt!
+3. **KEINE SCHEIN-ÄNDERUNGEN:** Wenn ein Element aus der bestehenden Konfiguration unverändert aktuell und in Deutschland verfügbar ist, behalte dessen exakte \`id\` und \`title\` bei, damit im Diff nur echte Änderungen erscheinen!
+4. **STRIKTE TRENNUNG:** Mische niemals Gemini-Tools in \`notebookTools\` (z.B. gehört Deep Research zu Gemini) und niemals Ultra-only Features in Google AI Pro.
+5. **OPTIONEN NUR WENN REAL:** Erfinde für Notebook-Studio-Tools keine Optionen, die es dort nicht gibt (z.B. Mindmap hat leeres \`optionGroups: []\`, falls keine Studio-Optionen existieren).
+6. **GETRENNTE REGELWERKE:**
+   - \`geminiRules\`: 6–8 präzise, nummerierte offizielle Google Prompting-Anweisungen (mit \\n) speziell für Gemini (Google AI Pro in DE, Reasoning/Thinking, Multimodal, Struktur).
    - \`notebookRules\`: 5–7 präzise, nummerierte offizielle Google Prompting-Anweisungen (mit \\n) speziell für Gemini Notebook (striktes Source-Grounding, Halluzinationsschutz, Studio Producer Notes).
    Falls sich die Regeln fachlich nicht verbessert haben, übernimm die bestehenden Regeln unverändert.
 
@@ -510,10 +515,11 @@ export const generateOptimizedPrompt = async (
         ? 'den normalen Standard-Chat (ohne speziellen Werkzeug-Fokus)'
         : `das Gemini-Werkzeug "${tool.title}" (${tool.description})`;
 
-    systemInstruction = `Du bist ein Weltklasse-Prompt-Architect, spezialisiert auf die Google Gemini Web-App (Google AI Pro).
+    systemInstruction = `Du bist ein Weltklasse-Prompt-Architect, spezialisiert auf die Google Gemini Web-App (Google AI Pro, Deutschland / EU).
 Deine Aufgabe: Verwandle die Nutzerbeschreibung in einen sofort einsatzbereiten, hochoptimierten Prompt.
 
-**Ziel-Konfiguration in Gemini (Google AI Pro):**
+**Ziel-Konfiguration in Gemini (Google AI Pro · Deutschland):**
+- **Region & Verfügbarkeit:** Deutschland (DE / EU / EWR) – referenziere ausschließlich Funktionen, die in Deutschland verfügbar sind.
 - **Werkzeug:** ${toolContext}
 ${tool?.promptGuidance ? `- **Werkzeug-Strategie:** ${tool.promptGuidance}` : ''}
 - **Modell / Modus:** ${mode ? `${mode.title}${mode.badge ? ` (${mode.badge})` : ''} — ${mode.description}` : 'Auto'}
@@ -549,10 +555,11 @@ ${config.geminiRules}
         ? `\n\n**STRIKTES ZEICHENLIMIT:** Der generierte Prompt DARF MAXIMAL ${charLimit} ZEICHEN (inkl. Leerzeichen) lang sein! Formuliere maximal prägnant und dicht, damit er sicher in das Studio-Eingabefeld von Gemini Notebook passt.`
         : '';
 
-    systemInstruction = `Du bist ein Experte für Google Gemini Notebook (ehemals NotebookLM) Prompting und Studio-Regie.
+    systemInstruction = `Du bist ein Experte für Google Gemini Notebook (ehemals NotebookLM) Prompting und Studio-Regie (Google AI Pro, Deutschland / EU).
 Deine Aufgabe: Erstelle eine perfekt optimierte Instruktion bzw. ein sofort nutzbares Prompt-Template für Gemini Notebook.
 
-**Ziel-Konfiguration in Gemini Notebook:**
+**Ziel-Konfiguration in Gemini Notebook (Deutschland):**
+- **Region & Verfügbarkeit:** Deutschland (DE / EU / EWR) – referenziere ausschließlich Funktionen, die in Deutschland verfügbar sind.
 - **Ausgabe-Typ / Studio-Tool:** ${tool ? `${tool.title} (${tool.description})` : 'Freier Quellen-Chat'}
 ${tool?.promptGuidance ? `- **Tool-Strategie:** ${tool.promptGuidance}` : ''}
 ${settingsString ? `- **Gewählte Studio-Einstellungen:**\n${settingsString}` : ''}${limitInstruction}

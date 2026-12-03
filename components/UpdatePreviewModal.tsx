@@ -123,8 +123,9 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-500">
-              Prüfe die gefundenen Änderungen für Google AI Pro &amp; Gemini Notebook und wähle aus,
-              was übernommen werden soll.
+              Prüfe die gefundenen Änderungen für <strong>Google AI Pro (Deutschland / EU)</strong>{' '}
+              &amp; Gemini Notebook und wähle aus, was übernommen werden soll. US-only- und
+              Ultra-exklusive Funktionen werden gezielt ausgeschlossen.
             </p>
           </div>
           <button
