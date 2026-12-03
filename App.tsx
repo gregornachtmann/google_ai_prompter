@@ -1,429 +1,300 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Mic, MicOff, Copy, Sparkles, Image as ImageIcon, X, Video, Search, BookOpen, 
-  LayoutTemplate, Zap, BrainCircuit, Rocket, ExternalLink, Check, Key, Loader2,
-  Headphones, FileText, Layers, GraduationCap, Network, PieChart, MonitorPlay, 
-  Table, RefreshCw, Bot, Terminal, Globe, ShieldCheck, Box, Database, MessageSquare,
-  Cpu, LayoutDashboard, History, Music, Type
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  Mic,
+  MicOff,
+  Copy,
+  Sparkles,
+  Image as ImageIcon,
+  X,
+  BookOpen,
+  ExternalLink,
+  Check,
+  Key,
+  Loader2,
+  RefreshCw,
+  Bot,
+  Type,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  ShieldCheck,
+  AlertCircle,
+  Undo2,
+  Scissors,
+  BrainCircuit
 } from 'lucide-react';
+import {
+  AiPlatform,
+  DynamicConfig,
+  LiveUpdateProgress,
+  UpdateProposal,
+  UpdateSectionKey,
+  UploadedImage
+} from './types';
+import {
+  applySelectedSections
+} from './services/configDiff';
+import {
+  clearUndoConfig,
+  loadApiKey,
+  loadStoredConfig,
+  loadUndoConfig,
+  saveApiKey,
+  saveConfig
+} from './services/storageService';
+import {
+  generateOptimizedPrompt,
+  runLiveConfigUpdate,
+  shortenPromptToLimit,
+  transcribeAudio
+} from './services/geminiService';
+import { ApiKeyModal } from './components/ApiKeyModal';
+import { UpdatePreviewModal } from './components/UpdatePreviewModal';
+import { ConfigEditorModal } from './components/ConfigEditorModal';
+import { getModeIcon, getToolIcon } from './components/IconHelper';
 
-// --- TYPES & INTERFACES ---
-export enum AiPlatform {
-  GEMINI = 'Gemini LLM',
-  NOTEBOOK_LM = 'NotebookLM'
+interface StatusNotice {
+  type: 'info' | 'success' | 'error';
+  message: string;
+  showUndo?: boolean;
 }
 
-export enum ModelMode {
-  FAST = 'Fast',
-  THINKING = 'Thinking Mode',
-  PRO = 'Pro'
-}
-
-export interface UploadedImage {
-  file: File;
-  previewUrl: string;
-  base64: string;
-  mimeType: string;
-}
-
-export interface GeminiTool {
-  title: string;
-  description: string;
-}
-
-export interface DynamicConfig {
-  geminiTools: GeminiTool[];
-  notebookGoals: Record<string, Record<string, string[]>>;
-  rules: string;
-  lastUpdated?: string;
-}
-
-// --- INITIAL DEFAULTS (Strictly based on User Input for Google AI Pro) ---
-const INITIAL_GEMINI_TOOLS: GeminiTool[] = [
-  { title: "Standard", description: "Der normale, freie Chat mit Gemini ohne speziellen Werkzeug-Fokus." },
-  { title: "Bild erstellen", description: "Erstelle hochauflösende Bilder mit dem neuesten Google Nano Banana 2 Modell." },
-  { title: "Canvas", description: "Ein geteilter Arbeitsbereich zum gemeinsamen Schreiben, Überarbeiten und Formatieren von langen Texten oder Code." },
-  { title: "Deep Research", description: "Tiefgehende Internetrecherche, die mehrere Quellen kombiniert und umfassende Berichte erstellt." },
-  { title: "Video erstellen", description: "Generiere kurze, eindrucksvolle Videoclips basierend auf deinen Textbeschreibungen (Veo)." },
-  { title: "Musik erstellen", description: "Erstelle maßgeschneiderte Audio-Tracks, Jingles oder Hintergrundmusik." },
-  { title: "Lernhilfe", description: "Dein persönlicher Tutor zur Vorbereitung auf Prüfungen, zum Erklären von Konzepten oder Vokabeln." }
+const CHAR_LIMIT_OPTIONS = [
+  'Keine Begrenzung',
+  '500',
+  '1000',
+  '1500',
+  '2000',
+  '2500',
+  '3000',
+  '3500',
+  '4000',
+  '4500',
+  '5000'
 ];
 
-const INITIAL_NOTEBOOK_CONFIG: Record<string, Record<string, string[]>> = {
-  'Audio-Zusammenfassung': {
-    "Format": ["Detaillierte Analyse", "Zusammenfassung", "kritische Bewertung", "Diskussion"],
-    "Länge": ["Kurz", "Standard"]
-  },
-  'Präsentation': {
-    "Format": ["Detaillierte Präsentation", "Folien für Vortragende"],
-    "Länge": ["Kurz", "Standard"]
-  },
-  'Videoübersicht': {
-    "Format": ["Erklärvideo", "Zusammenfassung"],
-    "Visueller Stil": ["automatische Auswahl", "Benutzer definiert", "klassisch Whiteboard", "Kawaii", "Anime", "Wasserfarben Retro-Druck", "traditionell", "Papierkunst"]
-  },
-  'Mindmap': {
-    // Hat absichtlich keine gesonderten Optionen
-  },
-  'Berichte': {
-    "Format": ["Eigenen Bericht erstellen", "Überblick", "Lernplan", "Blog Post"]
-  },
-  'Karteikarten': {
-    "Schwierigkeitsgrad": ["einfach", "mittel", "schwierig"]
-  },
-  'Quiz': {
-    "Schwierigkeitsgrad": ["einfach", "mittel", "schwierig"]
-  },
-  'Infografik': {
-    "Ausrichtung": ["Querformat", "Hochformat", "Quadrat"],
-    "Visueller Stil": ["Automatische Auswahl", "Sketch Note", "Kawaii", "Professionell", "Wissenschaft", "Anime", "Tonfigur", "Editorial", "Anleitung", "Bento", "Grid", "Ziegelsteine"],
-    "Detaillierungsgrad": ["kurz gefasst", "Standard", "detailliert(Beta)"]
-  },
-  'Datentabelle': {
-    "Sprache": ["Deutsch", "Englisch", "Spanisch", "Französisch"]
-  }
-};
-
-const INITIAL_RULES = "1. Sei präzise und klar.\n2. Gib ausreichend Kontext.\n3. Definiere eine Rolle/Persona für die KI.";
-
-// --- API KEY MODAL COMPONENT ---
-interface ApiKeyModalProps {
-  isOpen: boolean;
-  onSave: (key: string) => void;
-  onClose: () => void;
-  initialKey: string;
-  forceOpen: boolean;
-}
-
-const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClose, initialKey, forceOpen }) => {
-  const [keyInput, setKeyInput] = useState(initialKey);
-
-  useEffect(() => {
-    setKeyInput(initialKey);
-  }, [initialKey, isOpen]);
-
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">
-        <div className="flex items-center gap-3 text-indigo-600 mb-2">
-          <div className="p-2 bg-indigo-50 rounded-lg">
-            <Key size={24} />
-          </div>
-          <h2 className="text-xl font-bold text-gray-900">Google Gemini API Key</h2>
-        </div>
-        <p className="text-sm text-gray-500 leading-relaxed">
-          Um diesen Prompt-Generator zu nutzen, benötigst du einen API Key von Google.
-          Der Key wird <strong>nur lokal in deinem Browser</strong> gespeichert.
-        </p>
-        <div className="space-y-2">
-          <label className="text-xs font-semibold text-gray-700 uppercase tracking-wide">Dein API Key</label>
-          <input
-            type="password"
-            value={keyInput}
-            onChange={(e) => setKeyInput(e.target.value)}
-            placeholder="AIzaSy..."
-            className="w-full p-3 rounded-xl border border-gray-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none transition-all font-mono text-sm"
-          />
-        </div>
-        <div className="flex gap-3 pt-2">
-          {!forceOpen && (
-            <button onClick={onClose} className="px-4 py-2.5 rounded-xl font-medium text-gray-600 hover:bg-gray-100 transition-colors">
-              Abbrechen
-            </button>
-          )}
-          <button
-            onClick={() => onSave(keyInput)}
-            disabled={!keyInput.trim()}
-            className="flex-1 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white rounded-xl font-semibold shadow-lg shadow-indigo-200 transition-all active:scale-95"
-          >
-            Speichern
-          </button>
-        </div>
-        <div className="pt-3 mt-1 border-t border-gray-100">
-          <a
-            href="https://aistudio.google.com/app/apikey"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 w-full px-4 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl font-semibold transition-all border border-blue-200"
-          >
-            <ExternalLink size={16} />
-            API Key kostenlos holen
-          </a>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-// --- MAIN APP COMPONENT ---
 const App: React.FC = () => {
   const [apiKey, setApiKey] = useState<string>('');
   const [isKeyModalOpen, setIsKeyModalOpen] = useState<boolean>(false);
-  const [appConfig, setAppConfig] = useState<DynamicConfig>({
-    geminiTools: INITIAL_GEMINI_TOOLS,
-    notebookGoals: INITIAL_NOTEBOOK_CONFIG,
-    rules: INITIAL_RULES,
-    lastUpdated: "Standard (Lokale Defaults)"
-  });
-  const [isUpdatingConfig, setIsUpdatingConfig] = useState<boolean>(false);
+  const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
 
-  // Platform & Tool Selection
+  // Dynamic Config State
+  const [appConfig, setAppConfig] = useState<DynamicConfig>(() => loadStoredConfig());
+  const [hasUndo, setHasUndo] = useState<boolean>(() => Boolean(loadUndoConfig()));
+  const [isRulesExpanded, setIsRulesExpanded] = useState<boolean>(false);
+
+  // Live Update State
+  const [isUpdatingConfig, setIsUpdatingConfig] = useState<boolean>(false);
+  const [updateProgress, setUpdateProgress] = useState<LiveUpdateProgress | null>(null);
+  const [updateProposal, setUpdateProposal] = useState<UpdateProposal | null>(null);
+  const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
+
+  // Platform & Selection State
   const [selectedPlatform, setSelectedPlatform] = useState<AiPlatform>(AiPlatform.GEMINI);
-  const [selectedTool, setSelectedTool] = useState<string>(INITIAL_GEMINI_TOOLS[0].title);
-  const [selectedMode, setSelectedMode] = useState<ModelMode>(ModelMode.FAST);
-  
-  // Dynamic NotebookLM Selections
-  const initialGoal = Object.keys(INITIAL_NOTEBOOK_CONFIG)[0];
-  const [notebookGoal, setNotebookGoal] = useState<string>(initialGoal);
+  const [selectedGeminiToolId, setSelectedGeminiToolId] = useState<string>(
+    () => appConfig.geminiTools[0]?.id || 'standard-chat'
+  );
+  const [selectedGeminiModeId, setSelectedGeminiModeId] = useState<string>(
+    () => appConfig.geminiModes[0]?.id || 'auto'
+  );
+  const [selectedThinkingLevelId, setSelectedThinkingLevelId] = useState<string>(
+    () => appConfig.geminiThinkingLevels[0]?.id || 'auto'
+  );
+
+  // Gemini Notebook (NotebookLM) Selection State
+  const [selectedNotebookToolId, setSelectedNotebookToolId] = useState<string>(
+    () => appConfig.notebookTools[0]?.id || 'audio-zusammenfassung'
+  );
   const [notebookSelections, setNotebookSelections] = useState<Record<string, string>>({});
-  const [notebookCharLimit, setNotebookCharLimit] = useState<string>("Keine Begrenzung");
+  const [notebookCharLimit, setNotebookCharLimit] = useState<string>(
+    () => appConfig.notebookTools[0]?.recommendedCharLimit || 'Keine Begrenzung'
+  );
 
   // I/O State
   const [userInput, setUserInput] = useState<string>('');
   const [generatedPrompt, setGeneratedPrompt] = useState<string>('');
   const [uploadedImages, setUploadedImages] = useState<UploadedImage[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isShortening, setIsShortening] = useState<boolean>(false);
   const [copySuccess, setCopySuccess] = useState<boolean>(false);
 
+  // Audio State
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Initialize
+  // Derived active objects (guaranteed valid even after dynamic updates!)
+  const activeGeminiTool = useMemo(
+    () =>
+      appConfig.geminiTools.find((t) => t.id === selectedGeminiToolId) || appConfig.geminiTools[0],
+    [appConfig.geminiTools, selectedGeminiToolId]
+  );
+
+  const activeGeminiMode = useMemo(
+    () =>
+      appConfig.geminiModes.find((m) => m.id === selectedGeminiModeId) || appConfig.geminiModes[0],
+    [appConfig.geminiModes, selectedGeminiModeId]
+  );
+
+  const activeThinkingLevel = useMemo(
+    () =>
+      appConfig.geminiThinkingLevels.find((l) => l.id === selectedThinkingLevelId) ||
+      appConfig.geminiThinkingLevels[0],
+    [appConfig.geminiThinkingLevels, selectedThinkingLevelId]
+  );
+
+  const activeNotebookTool = useMemo(
+    () =>
+      appConfig.notebookTools.find((t) => t.id === selectedNotebookToolId) ||
+      appConfig.notebookTools[0],
+    [appConfig.notebookTools, selectedNotebookToolId]
+  );
+
+  // Load API Key on mount
   useEffect(() => {
-    const storedKey = localStorage.getItem('gemini_api_key');
-    const storedConfig = localStorage.getItem('gemini_dynamic_config');
-    
+    const storedKey = loadApiKey();
     if (storedKey) setApiKey(storedKey);
     else setIsKeyModalOpen(true);
-
-    if (storedConfig) {
-      try {
-        const parsed = JSON.parse(storedConfig);
-        
-        // Deep Merge Logic zur Sicherheit (damit niemals Basis-Tools verloren gehen)
-        const mergedNotebookGoals = JSON.parse(JSON.stringify(INITIAL_NOTEBOOK_CONFIG));
-        if (parsed.notebookGoals) {
-           Object.keys(parsed.notebookGoals).forEach(goalKey => {
-             if (goalKey.toLowerCase().includes("deep research")) return; 
-             
-             if (!mergedNotebookGoals[goalKey]) {
-                 mergedNotebookGoals[goalKey] = parsed.notebookGoals[goalKey];
-             } else {
-                 const newOptions = parsed.notebookGoals[goalKey];
-                 if (newOptions && typeof newOptions === 'object') {
-                     Object.keys(newOptions).forEach(optionCategory => {
-                         if (!mergedNotebookGoals[goalKey][optionCategory]) {
-                             mergedNotebookGoals[goalKey][optionCategory] = newOptions[optionCategory];
-                         } else if (Array.isArray(newOptions[optionCategory])) {
-                             const combined = [...mergedNotebookGoals[goalKey][optionCategory], ...newOptions[optionCategory]];
-                             mergedNotebookGoals[goalKey][optionCategory] = Array.from(new Set(combined));
-                         }
-                     });
-                 }
-             }
-           });
-        }
-        
-        const mergedGeminiTools = [...INITIAL_GEMINI_TOOLS];
-        if (parsed.geminiTools && Array.isArray(parsed.geminiTools)) {
-            parsed.geminiTools.forEach((t: GeminiTool) => {
-               if (!mergedGeminiTools.find(bt => bt.title.toLowerCase() === t.title.toLowerCase())) {
-                   mergedGeminiTools.push(t);
-               }
-            });
-        }
-
-        const finalConfig = {
-            ...parsed,
-            geminiTools: mergedGeminiTools,
-            notebookGoals: mergedNotebookGoals
-        };
-
-        setAppConfig(finalConfig);
-        setSelectedTool(finalConfig.geminiTools[0]?.title || INITIAL_GEMINI_TOOLS[0].title);
-        const firstGoal = Object.keys(finalConfig.notebookGoals)[0];
-        if (firstGoal) setNotebookGoal(firstGoal);
-      } catch (e) {
-        console.error("Config Load Error", e);
-      }
-    }
   }, []);
 
-  // Update NotebookLM Selections when Goal changes
+  // Keep selections valid whenever appConfig changes (e.g. after live update or manual edit)
   useEffect(() => {
-    if (selectedPlatform === AiPlatform.NOTEBOOK_LM) {
-      const currentGoalConfig = appConfig.notebookGoals[notebookGoal];
-      const newSelections: Record<string, string> = {};
-      if (currentGoalConfig) {
-        Object.keys(currentGoalConfig).forEach(category => {
-          newSelections[category] = currentGoalConfig[category][0] || "";
-        });
-      }
-      setNotebookSelections(newSelections);
+    if (!appConfig.geminiTools.some((t) => t.id === selectedGeminiToolId)) {
+      setSelectedGeminiToolId(appConfig.geminiTools[0]?.id || '');
     }
-  }, [notebookGoal, selectedPlatform, appConfig]);
+    if (!appConfig.geminiModes.some((m) => m.id === selectedGeminiModeId)) {
+      setSelectedGeminiModeId(appConfig.geminiModes[0]?.id || '');
+    }
+    if (
+      appConfig.geminiThinkingLevels.length > 0 &&
+      !appConfig.geminiThinkingLevels.some((l) => l.id === selectedThinkingLevelId)
+    ) {
+      setSelectedThinkingLevelId(appConfig.geminiThinkingLevels[0]?.id || '');
+    }
+    if (!appConfig.notebookTools.some((t) => t.id === selectedNotebookToolId)) {
+      setSelectedNotebookToolId(appConfig.notebookTools[0]?.id || '');
+    }
+  }, [
+    appConfig,
+    selectedGeminiToolId,
+    selectedGeminiModeId,
+    selectedThinkingLevelId,
+    selectedNotebookToolId
+  ]);
 
-  const handleNotebookSelectionChange = (category: string, value: string) => {
-    setNotebookSelections(prev => ({ ...prev, [category]: value }));
+  // Sync NotebookLM studio option defaults when tool or config changes
+  useEffect(() => {
+    if (!activeNotebookTool) return;
+    setNotebookSelections((prev) => {
+      const next: Record<string, string> = {};
+      for (const group of activeNotebookTool.optionGroups) {
+        const existing = prev[group.label];
+        next[group.label] =
+          existing && group.options.includes(existing) ? existing : group.options[0] || '';
+      }
+      return next;
+    });
+    const rec = activeNotebookTool.recommendedCharLimit;
+    if (rec && CHAR_LIMIT_OPTIONS.includes(rec)) {
+      setNotebookCharLimit(rec);
+    } else {
+      setNotebookCharLimit('Keine Begrenzung');
+    }
+  }, [activeNotebookTool]);
+
+  const handleSaveKey = (key: string) => {
+    if (!key.trim()) return;
+    saveApiKey(key.trim());
+    setApiKey(key.trim());
+    setIsKeyModalOpen(false);
+    setStatusNotice({ type: 'success', message: 'API Key wurde lokal im Browser gespeichert.' });
   };
 
-  // --- API LOGIC (UPDATE BUTTON) ---
-  const fetchDynamicConfig = async (currentKey: string) => {
-    if (!currentKey) return;
+  // --- LIVE UPDATE (2-Stage + Diff Preview) ---
+  const handleStartLiveUpdate = async () => {
+    if (!apiKey) {
+      setIsKeyModalOpen(true);
+      return;
+    }
     setIsUpdatingConfig(true);
+    setStatusNotice(null);
+    setUpdateProgress({
+      stage: 1,
+      message: 'Stufe 1/2: Recherchiere offizielle Google-Quellen...'
+    });
+
     try {
-      const currentNotebookCategories = Object.keys(INITIAL_NOTEBOOK_CONFIG).map(k => `"${k}"`).join(", ");
-      const currentGeminiTools = INITIAL_GEMINI_TOOLS.map(t => `"${t.title}"`).join(", ");
-      
-      const prompt = `
-        Du bist der System-Updater für einen Prompt-Generator. Recherchiere AKTUELL IM INTERNET die allerneuesten, offiziellen Funktionen von Google Gemini (NUR PRO Abo) und NotebookLM.
-        
-        STRENGE REGELN FÜR DEINE RECHERCHE:
-        1. OFFIZIELLE QUELLEN: Nutze für deine Recherche AUSSCHLIESSLICH offizielle Google-Websites (z.B. blog.google, ai.google.com, deepmind.google, workspace.google.com, support.google.com). Gerüchte von Drittanbietern sind verboten!
-        2. SCHLIESSE Ultra-Features komplett aus. Liste NUR Funktionen, die für "Google AI Pro" Abonnenten verfügbar sind.
-        3. STRIKTE TRENNUNG: Mische niemals Gemini-Tools mit NotebookLM-Tools! (z.B. gehört "Deep Research" AUSSCHLIESSLICH zu Gemini LLM).
-        4. FÜR GEMINI: Behalte exakt diese Basis-Tools bei: ${currentGeminiTools}. Recherchiere lediglich, ob ein NEUES, echtes Tool hinzugekommen ist. FALLS NICHT, übernimm einfach die Basis-Tools ins JSON.
-        5. FÜR NOTEBOOKLM: 
-           - Behalte zwingend diese Hauptkategorien bei: ${currentNotebookCategories}.
-           - Ordne Anpassungsoptionen (z.B. Format, Länge, Ausrichtung) AUSSCHLIESSLICH den Tools zu, die diese Optionen auch wirklich bieten!
-           - Wenn ein Tool keine Anpassungsoptionen hat, erfinde keine.
-           - Füge eine komplett neue Kategorie NUR hinzu, wenn sie ausdrücklich als neues "NotebookLM Studio" Tool deklariert ist.
-        6. FÜR DIE REGELN ("rules"): Das ist extrem wichtig! Schreibe hier KEINE kurze Beschreibung. Schreibe einen UMFANGREICHEN, PROFESSIONELLEN SYSTEM-PROMPT (mindestens 5-8 detaillierte Anweisungspunkte). Dieser Text fungiert als Master-Instruktion für eine andere KI, um aus Nutzer-Stichworten perfekte Prompts zu generieren. Er muss strikte Handlungsanweisungen enthalten (z.B. "1. Definiere zwingend eine Persona...", "2. Strukturiere die Ausgabe...", "3. Erzwinge ein klares Format..."). Nutze Zeilenumbrüche (\\n).
-        
-        WICHTIGE REGEL FÜR DEINE AUSGABE:
-        Du MUSST deine Antwort in ZWEI Teile gliedern, andernfalls stürzt das System ab!
-        
-        TEIL 1: QUELLEN & ZUSAMMENFASSUNG
-        Schreibe hier 2-3 Sätze über deine Recherche-Ergebnisse. Setze hier zwingend deine Quellenangaben (z.B. [1]). 
-        
-        TEIL 2: JSON KONFIGURATION
-        Direkt im Anschluss MUSST du zwingend die gesamte Konfiguration als validen JSON-Block ausgeben (eingefasst in \`\`\`json und \`\`\`). LASS DIESEN TEIL NIEMALS WEG!
-        
-        Hier ist die Struktur für den JSON-Block:
-        \`\`\`json
-        {
-            "geminiTools": [
-                { "title": "Name des Tools", "description": "Kurzer Erklärsatz" }
-            ],
-            "notebookGoals": {
-                "Kategorie": {
-                  "Einstellung": ["Option 1", "Option 2"]
-                }
-            },
-            "rules": "Dein extrem ausführlicher System-Prompt (mit \\n für Absätze) für die Generierung perfekter Prompts."
-        }
-        \`\`\`
-      `;
-
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${currentKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          tools: [{ googleSearch: {} }] 
-        })
+      const proposal = await runLiveConfigUpdate(apiKey, appConfig, (progress) => {
+        setUpdateProgress(progress);
       });
-
-      const data = await response.json();
-      
-      // Fehler-Behandlung der Google API
-      if (data.error) throw new Error(data.error.message);
-      if (!data.candidates || data.candidates.length === 0) {
-        throw new Error("Die KI hat keine Kandidaten generiert. Möglicherweise ein Verbindungsproblem.");
-      }
-
-      const candidate = data.candidates[0];
-      
-      // Falls Google die Antwort wegen Sicherheits-Filtern blockiert
-      if (candidate.finishReason && candidate.finishReason !== 'STOP') {
-        throw new Error(`Die Antwort wurde durch Google blockiert. Grund: ${candidate.finishReason}`);
-      }
-      
-      let responseText = "";
-      if (candidate.content?.parts) {
-          responseText = candidate.content.parts.map((p: any) => p.text || "").join("");
-      }
-
-      if (responseText) {
-        console.log("Roh-Antwort der KI:", responseText); // Hilft bei der Fehlersuche im Browser
-        
-        // --- Robuster JSON-Extraktor ---
-        const startIndex = responseText.indexOf('{');
-        const endIndex = responseText.lastIndexOf('}');
-        
-        if (startIndex === -1 || endIndex === -1 || endIndex < startIndex) {
-            throw new Error("Die KI hat geantwortet, aber leider keinen JSON-Code-Block generiert.");
-        }
-        
-        const cleanText = responseText.substring(startIndex, endIndex + 1);
-        const newConfig = JSON.parse(cleanText) as DynamicConfig;
-        
-        // --- DAS INTELLIGENTE SCHUTZGITTER (Smart Merge Logic) ---
-        const mergedNotebookGoals = JSON.parse(JSON.stringify(INITIAL_NOTEBOOK_CONFIG));
-        
-        if (newConfig.notebookGoals) {
-           Object.keys(newConfig.notebookGoals).forEach(goalKey => {
-             if (goalKey.toLowerCase().includes("deep research")) return; 
-
-             if (!mergedNotebookGoals[goalKey]) {
-                 mergedNotebookGoals[goalKey] = newConfig.notebookGoals[goalKey];
-             } else {
-                 const newOptions = newConfig.notebookGoals[goalKey];
-                 if (newOptions && typeof newOptions === 'object') {
-                     Object.keys(newOptions).forEach(optionCategory => {
-                         if (!mergedNotebookGoals[goalKey][optionCategory]) {
-                             mergedNotebookGoals[goalKey][optionCategory] = newOptions[optionCategory];
-                         } else if (Array.isArray(newOptions[optionCategory])) {
-                             const combined = [...mergedNotebookGoals[goalKey][optionCategory], ...newOptions[optionCategory]];
-                             mergedNotebookGoals[goalKey][optionCategory] = Array.from(new Set(combined));
-                         }
-                     });
-                 }
-             }
-           });
-        }
-        
-        const mergedGeminiTools = [...INITIAL_GEMINI_TOOLS];
-        if (newConfig.geminiTools && Array.isArray(newConfig.geminiTools)) {
-            newConfig.geminiTools.forEach((t: GeminiTool) => {
-               if (!mergedGeminiTools.find(bt => bt.title.toLowerCase() === t.title.toLowerCase())) {
-                   mergedGeminiTools.push(t); 
-               }
-            });
-        }
-        
-        const finalConfig = {
-            rules: newConfig.rules || INITIAL_RULES,
-            geminiTools: mergedGeminiTools,
-            notebookGoals: mergedNotebookGoals,
-            lastUpdated: new Date().toLocaleString('de-DE')
-        };
-        
-        setAppConfig(finalConfig);
-        localStorage.setItem('gemini_dynamic_config', JSON.stringify(finalConfig));
-        
-        setSelectedTool(finalConfig.geminiTools[0]?.title || INITIAL_GEMINI_TOOLS[0].title);
-        const firstGoal = Object.keys(finalConfig.notebookGoals)[0];
-        if (firstGoal) setNotebookGoal(firstGoal);
-      } else {
-        throw new Error("Die KI hat eine komplett leere Antwort zurückgegeben (Search-Grounding-Konflikt).");
-      }
-    } catch (e: any) {
-      console.error("Fehler beim Update:", e);
-      alert(`Update fehlgeschlagen:\n${e.message}\nBitte prüfe deinen API Key oder versuche es später noch einmal.`);
+      setUpdateProposal(proposal);
+    } catch (err: any) {
+      setStatusNotice({
+        type: 'error',
+        message: `Live-Update fehlgeschlagen: ${err?.message || 'Unbekannter Fehler.'}`
+      });
     } finally {
       setIsUpdatingConfig(false);
+      setUpdateProgress(null);
     }
   };
 
+  const handleApplyProposal = (selectedSections: Set<UpdateSectionKey>) => {
+    if (!updateProposal) return;
+    const nextConfig = applySelectedSections(
+      appConfig,
+      updateProposal.proposedConfig,
+      selectedSections
+    );
+    saveConfig(nextConfig, appConfig);
+    setAppConfig(nextConfig);
+    setHasUndo(true);
+    setUpdateProposal(null);
+    setStatusNotice({
+      type: 'success',
+      message:
+        selectedSections.size > 0
+          ? `Update übernommen (${selectedSections.size} ${
+              selectedSections.size === 1 ? 'Bereich' : 'Bereiche'
+            } aktualisiert).`
+          : 'Prüf-Zeitstempel & offizielle Quellen wurden aktualisiert.',
+      showUndo: selectedSections.size > 0
+    });
+  };
+
+  const handleSaveManualConfig = (nextConfig: DynamicConfig) => {
+    saveConfig(nextConfig, appConfig);
+    setAppConfig(nextConfig);
+    setHasUndo(true);
+    setStatusNotice({
+      type: 'success',
+      message: 'Manuelle Anpassungen wurden gespeichert.',
+      showUndo: true
+    });
+  };
+
+  const handleUndoLastChange = () => {
+    const previous = loadUndoConfig();
+    if (!previous) return;
+    saveConfig(previous);
+    clearUndoConfig();
+    setAppConfig(previous);
+    setHasUndo(false);
+    setStatusNotice({
+      type: 'info',
+      message: 'Die vorherige Konfiguration wurde wiederhergestellt.'
+    });
+  };
+
+  // --- PROMPT GENERATION ---
   const executePromptGeneration = async () => {
     if (!userInput.trim() && uploadedImages.length === 0) {
-      alert("Bitte gib einen Text ein oder lade ein Bild hoch.");
+      setStatusNotice({
+        type: 'error',
+        message: 'Bitte gib zuerst eine Beschreibung ein oder lade ein Referenzbild hoch.'
+      });
       return;
     }
     if (!apiKey) {
@@ -432,112 +303,95 @@ const App: React.FC = () => {
     }
 
     setIsLoading(true);
+    setStatusNotice(null);
     try {
-      let sysMsg = "";
-
-      if (selectedPlatform === AiPlatform.GEMINI) {
-        // KORREKTUR: Dynamischer Kontext, damit die KI weiß, was "Standard" bedeutet
-        const toolContext = selectedTool === "Standard" 
-          ? `den normalen Standard-Chat (ohne speziellen Werkzeug-Fokus)` 
-          : `das Tool '${selectedTool}'`;
-
-        sysMsg = `Du bist ein professioneller Prompt Architect. Der Nutzer möchte ${toolContext} im Modus '${selectedMode}' nutzen. 
-        WICHTIG! Wende bei der Erstellung des Prompts zwingend diese offiziellen Regeln an:
-        ${appConfig.rules}
-        Erstelle aus der folgenden Nutzerbeschreibung den perfekten, hochoptimierten Prompt, zugeschnitten auf ${toolContext}.
-        Antworte AUSSCHLIESSLICH mit dem fertigen Prompt ohne Meta-Kommentare.`;
-      } else {
-        const settingsString = Object.entries(notebookSelections)
-          .map(([key, val]) => `- ${key}: '${val}'`)
-          .join('\n        ');
-
-        const limitInstruction = notebookCharLimit !== "Keine Begrenzung" 
-          ? `\n\nACHTUNG ZUR ZEICHENANZAHL: Der von dir generierte Prompt DARF MAXIMAL ${notebookCharLimit} ZEICHEN lang sein! Fasse dich entsprechend kurz und präzise, da das Eingabefeld in NotebookLM für dieses Tool begrenzt ist.`
-          : '';
-
-        sysMsg = `Du bist ein Experte für NotebookLM. Erstelle eine perfekte Instruktion oder ein Prompt-Template für das Ziel '${notebookGoal}'.
-        ${settingsString ? `Der Nutzer hat folgende Einstellungen für das Studio-Tool gewählt:\n        ${settingsString}` : ''}${limitInstruction}
-
-        WICHTIG! Wende zwingend diese offiziellen Regeln an:
-        ${appConfig.rules}
-        Antworte AUSSCHLIESSLICH mit der fertigen Instruktion ohne Meta-Kommentare.`;
-      }
-
-      const parts: any[] = [{ text: `Nutzerbeschreibung:\n${userInput}` }];
-      
-      if (selectedPlatform === AiPlatform.GEMINI && uploadedImages.length > 0) {
-        for (const img of uploadedImages) {
-          const base64Data = img.base64.split(',')[1];
-          parts.push({ inlineData: { data: base64Data, mimeType: img.mimeType } });
-        }
-      }
-
-      // Gemini 2.5 Flash ist superschnell, 2.5 Pro für komplexere Tasks (oder "Thinking" Mode Simulation)
-      const modelName = selectedMode === ModelMode.PRO ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
-
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: sysMsg }] },
-          contents: [{ parts }]
-        })
+      const result = await generateOptimizedPrompt(
+        {
+          platform: selectedPlatform,
+          userDescription: userInput,
+          geminiTool: selectedPlatform === AiPlatform.GEMINI ? activeGeminiTool : undefined,
+          geminiMode: selectedPlatform === AiPlatform.GEMINI ? activeGeminiMode : undefined,
+          geminiThinkingLevel:
+            selectedPlatform === AiPlatform.GEMINI && appConfig.geminiThinkingLevels.length > 0
+              ? activeThinkingLevel
+              : undefined,
+          images: selectedPlatform === AiPlatform.GEMINI ? uploadedImages : [],
+          notebookTool:
+            selectedPlatform === AiPlatform.NOTEBOOK_LM ? activeNotebookTool : undefined,
+          notebookSelections:
+            selectedPlatform === AiPlatform.NOTEBOOK_LM ? notebookSelections : undefined,
+          notebookCharLimit:
+            selectedPlatform === AiPlatform.NOTEBOOK_LM ? notebookCharLimit : undefined
+        },
+        appConfig,
+        apiKey
+      );
+      setGeneratedPrompt(result);
+    } catch (err: any) {
+      setStatusNotice({
+        type: 'error',
+        message: `Fehler bei der Prompt-Erstellung: ${err?.message || 'Unbekannter Fehler.'}`
       });
-
-      const data = await response.json();
-      if (data.error) throw new Error(data.error.message);
-      
-      const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      setGeneratedPrompt(responseText || "Es konnte kein Text generiert werden.");
-    } catch (error: any) {
-      console.error(error);
-      setGeneratedPrompt(`Ein Fehler ist aufgetreten: ${error.message}`);
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleTranscription = async (audioBlob: Blob) => {
-    if (!apiKey) return;
-    setIsTranscribing(true);
+  const handleShortenPrompt = async () => {
+    if (!generatedPrompt || !apiKey) return;
+    const limitNum = parseInt(notebookCharLimit, 10);
+    if (Number.isNaN(limitNum)) return;
 
+    setIsShortening(true);
+    setStatusNotice(null);
     try {
-      const reader = new FileReader();
-      reader.readAsDataURL(audioBlob);
-      reader.onloadend = async () => {
-        const base64Audio = (reader.result as string).split(',')[1];
-        const parts = [
-            { text: "Erstelle ein präzises Transkript dieser Audioaufnahme in der gesprochenen Sprache. Gib nur den Text aus." },
-            { inlineData: { data: base64Audio, mimeType: 'audio/webm' } }
-        ];
-
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ contents: [{ parts }] })
-        });
-
-        const data = await response.json();
-        if (data.error) throw new Error(data.error.message);
-        
-        const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (responseText) {
-          setUserInput(prev => prev.trim() ? `${prev.trim()}\n[Audio]: ${responseText}` : responseText);
-        }
-        setIsTranscribing(false);
-      };
-    } catch (err) {
-      console.error("Transcription failed:", err);
-      setIsTranscribing(false);
+      const shortened = await shortenPromptToLimit(generatedPrompt, limitNum, apiKey);
+      setGeneratedPrompt(shortened);
+    } catch (err: any) {
+      setStatusNotice({
+        type: 'error',
+        message: `Kürzen fehlgeschlagen: ${err?.message || 'Unbekannter Fehler.'}`
+      });
+    } finally {
+      setIsShortening(false);
     }
   };
 
-  // --- EVENT HANDLERS ---
-  const handleSaveKey = (key: string) => {
-    if (key.trim()) {
-      localStorage.setItem('gemini_api_key', key.trim());
-      setApiKey(key.trim());
-      setIsKeyModalOpen(false);
+  // --- AUDIO RECORDING & TRANSCRIPTION ---
+  const handleTranscription = async (audioBlob: Blob) => {
+    if (!apiKey) {
+      setIsKeyModalOpen(true);
+      return;
+    }
+    setIsTranscribing(true);
+    setStatusNotice(null);
+
+    try {
+      const base64Audio = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const result = reader.result as string;
+          resolve(result.includes(',') ? result.split(',')[1] : result);
+        };
+        reader.onerror = () => reject(new Error('Audio konnte nicht gelesen werden.'));
+        reader.readAsDataURL(audioBlob);
+      });
+
+      const transcript = await transcribeAudio(
+        base64Audio,
+        audioBlob.type || 'audio/webm',
+        apiKey
+      );
+      if (transcript) {
+        setUserInput((prev) => (prev.trim() ? `${prev.trim()}\n${transcript}` : transcript));
+      }
+    } catch (err: any) {
+      setStatusNotice({
+        type: 'error',
+        message: `Transkription fehlgeschlagen: ${err?.message || 'Unbekannter Fehler.'}`
+      });
+    } finally {
+      setIsTranscribing(false);
     }
   };
 
@@ -546,18 +400,23 @@ const App: React.FC = () => {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mediaRecorder = new MediaRecorder(stream);
       audioChunksRef.current = [];
-      mediaRecorder.ondataavailable = (event) => { if (event.data.size > 0) audioChunksRef.current.push(event.data); };
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data.size > 0) audioChunksRef.current.push(event.data);
+      };
       mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const mimeType = mediaRecorder.mimeType || 'audio/webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        stream.getTracks().forEach((track) => track.stop());
         await handleTranscription(audioBlob);
-        stream.getTracks().forEach(track => track.stop());
       };
       mediaRecorder.start();
       mediaRecorderRef.current = mediaRecorder;
       setIsRecording(true);
-    } catch (err) {
-      console.error("Microphone access denied:", err);
-      alert("Mikrofon-Zugriff verweigert. Bitte in den Browser-Einstellungen erlauben.");
+    } catch {
+      setStatusNotice({
+        type: 'error',
+        message: 'Mikrofon-Zugriff verweigert. Bitte erlaube den Zugriff in den Browser-Einstellungen.'
+      });
     }
   };
 
@@ -568,6 +427,7 @@ const App: React.FC = () => {
     }
   };
 
+  // --- IMAGE UPLOAD ---
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
     if (!files) return;
@@ -579,13 +439,26 @@ const App: React.FC = () => {
         reader.onloadend = () => resolve(reader.result as string);
         reader.readAsDataURL(file);
       });
-      newImages.push({ file, previewUrl: URL.createObjectURL(file), base64, mimeType: file.type });
+      newImages.push({
+        file,
+        previewUrl: URL.createObjectURL(file),
+        base64,
+        mimeType: file.type
+      });
     }
-    setUploadedImages(prev => [...prev, ...newImages]);
+    setUploadedImages((prev) => [...prev, ...newImages]);
+    event.target.value = '';
   };
 
-  const removeImage = (index: number) => setUploadedImages(prev => prev.filter((_, i) => i !== index));
+  const removeImage = (index: number) => {
+    setUploadedImages((prev) => {
+      const target = prev[index];
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== index);
+    });
+  };
 
+  // --- COPY & OPEN ---
   const handleCopy = () => {
     navigator.clipboard.writeText(generatedPrompt);
     setCopySuccess(true);
@@ -596,290 +469,577 @@ const App: React.FC = () => {
     navigator.clipboard.writeText(generatedPrompt);
     setCopySuccess(true);
     setTimeout(() => setCopySuccess(false), 3000);
-    const url = selectedPlatform === AiPlatform.NOTEBOOK_LM ? 'https://notebooklm.google.com/' : 'https://gemini.google.com/app';
-    window.open(url, '_blank');
+    const url =
+      selectedPlatform === AiPlatform.NOTEBOOK_LM
+        ? 'https://notebooklm.google.com/'
+        : 'https://gemini.google.com/app';
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
-  // --- DYNAMIC ICON HELPERS ---
-  const getDynamicIcon = (name: string) => {
-    const lower = name.toLowerCase();
-    // KORREKTUR: Neues Icon für Standard eingefügt
-    if (lower.includes('standard') || lower.includes('chat')) return <MessageSquare size={18} />;
-    if (lower.includes('video')) return <Video size={18} />;
-    if (lower.includes('bild') || lower.includes('imagen')) return <ImageIcon size={18} />;
-    if (lower.includes('research') || lower.includes('suche')) return <Search size={18} />;
-    if (lower.includes('canvas') || lower.includes('layout')) return <LayoutTemplate size={18} />;
-    if (lower.includes('lern') || lower.includes('kartei')) return <Layers size={18} />;
-    if (lower.includes('audio') || lower.includes('sprach') || lower.includes('live')) return <Headphones size={18} />;
-    if (lower.includes('bericht') || lower.includes('dokument')) return <FileText size={18} />;
-    if (lower.includes('quiz') || lower.includes('frage')) return <GraduationCap size={18} />;
-    if (lower.includes('mindmap') || lower.includes('netz') || lower.includes('map')) return <Network size={18} />;
-    if (lower.includes('tabelle') || lower.includes('daten')) return <Database size={18} />;
-    if (lower.includes('präsent') || lower.includes('slide')) return <MonitorPlay size={18} />;
-    if (lower.includes('musik') || lower.includes('music')) return <Music size={18} />;
-    if (lower.includes('workspace') || lower.includes('integration')) return <Globe size={18} />;
-    if (lower.includes('gems') || lower.includes('custom')) return <Box size={18} />;
-    return <Sparkles size={18} />;
-  };
+  const activeRules =
+    selectedPlatform === AiPlatform.GEMINI ? appConfig.geminiRules : appConfig.notebookRules;
 
-  const currentNotebookOptions = appConfig.notebookGoals[notebookGoal] || {};
+  const numericCharLimit =
+    selectedPlatform === AiPlatform.NOTEBOOK_LM && notebookCharLimit !== 'Keine Begrenzung'
+      ? parseInt(notebookCharLimit, 10)
+      : null;
+
+  const exceedsCharLimit = Boolean(
+    numericCharLimit && generatedPrompt.length > numericCharLimit
+  );
 
   return (
-    <div className="min-h-screen bg-gray-50 p-4 md:p-6 font-sans text-slate-800 relative">
-      
-      {/* Top Left Rules Update Button */}
-      <div className="absolute top-4 left-4 z-10 flex flex-col items-start gap-1">
-        <button
-          onClick={() => fetchDynamicConfig(apiKey)}
-          disabled={isUpdatingConfig || !apiKey}
-          className={`flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 text-gray-700 hover:text-indigo-600 hover:border-indigo-300 rounded-lg text-xs font-bold shadow-sm transition-all ${isUpdatingConfig ? 'opacity-70 cursor-not-allowed' : ''}`}
-        >
-          <RefreshCw size={14} className={isUpdatingConfig ? "animate-spin" : ""} />
-          <span className="hidden sm:inline">{isUpdatingConfig ? "Lade Live-Update..." : "Tools & Regeln Live Aktualisieren"}</span>
-        </button>
-        {appConfig.lastUpdated && (
-           <span className="text-[10px] text-gray-400 pl-1 font-mono">Stand: {appConfig.lastUpdated}</span>
+    <div className="min-h-screen bg-slate-50 text-slate-800 font-sans pb-12">
+      {/* Top Action Bar */}
+      <div className="sticky top-0 z-30 bg-slate-50/90 backdrop-blur-md border-b border-slate-200/70">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          {/* Left: Live Update + Manual Customize */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleStartLiveUpdate}
+              disabled={isUpdatingConfig}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:text-indigo-600 hover:border-indigo-300 rounded-xl text-xs font-bold shadow-sm transition-all ${
+                isUpdatingConfig ? 'opacity-75 cursor-not-allowed' : ''
+              }`}
+              title="Recherchiert aktuelle Google AI Pro & Gemini Notebook Features und zeigt Änderungen vorab im Vergleich"
+            >
+              <RefreshCw size={14} className={isUpdatingConfig ? 'animate-spin text-indigo-600' : ''} />
+              <span>
+                {isUpdatingConfig
+                  ? `Aktualisiere (${updateProgress?.stage || 1}/2)...`
+                  : 'Tools & Regeln Live aktualisieren'}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setIsEditorOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300 rounded-xl text-xs font-semibold shadow-sm transition-all"
+              title="Modelle, Tools, Studio-Optionen & Regeln manuell bearbeiten oder zurücksetzen"
+            >
+              <SlidersHorizontal size={14} />
+              <span className="hidden sm:inline">Anpassen</span>
+            </button>
+
+            <span className="hidden lg:inline-flex items-center gap-1.5 text-[11px] text-slate-400 font-mono pl-1">
+              Stand: {appConfig.lastUpdated}
+            </span>
+          </div>
+
+          {/* Right: API Key */}
+          <button
+            onClick={() => setIsKeyModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-indigo-300 text-slate-600 hover:text-indigo-600 rounded-xl text-xs font-semibold shadow-sm transition-all"
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${apiKey ? 'bg-emerald-500' : 'bg-amber-400'}`}
+            />
+            <Key size={13} />
+            <span>{apiKey ? 'API Key wechseln' : 'API Key eingeben'}</span>
+          </button>
+        </div>
+
+        {/* Live Update Progress Strip */}
+        {isUpdatingConfig && updateProgress && (
+          <div className="bg-indigo-600 text-white text-xs py-2 px-4">
+            <div className="max-w-6xl mx-auto flex items-center gap-2">
+              <Loader2 size={14} className="animate-spin shrink-0" />
+              <span className="font-medium">{updateProgress.message}</span>
+            </div>
+          </div>
         )}
       </div>
 
-      {/* Top Right Key Button */}
-      <div className="absolute top-4 right-4 z-10">
-        <button
-          onClick={() => setIsKeyModalOpen(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 hover:border-indigo-300 text-gray-500 hover:text-indigo-600 rounded-lg text-xs font-medium shadow-sm transition-all"
-        >
-          <Key size={14} />
-          <span>API Key wechseln</span>
-        </button>
-      </div>
-
-      <ApiKeyModal 
-        isOpen={isKeyModalOpen} 
-        onSave={handleSaveKey} 
+      {/* Modals */}
+      <ApiKeyModal
+        isOpen={isKeyModalOpen}
+        onSave={handleSaveKey}
         onClose={() => setIsKeyModalOpen(false)}
         initialKey={apiKey}
         forceOpen={!apiKey}
       />
 
-      <div className="max-w-6xl mx-auto space-y-6 pt-12 md:pt-6">
-        
-        {/* Header */}
-        <header className="text-center mb-6">
-          <h1 className="text-3xl font-extrabold mb-2 tracking-tight">
-            Google AI <span className="bg-gradient-to-r from-blue-500 to-indigo-600 bg-clip-text text-transparent">Prompt Architect</span>
-          </h1>
-          <p className="text-gray-500 text-sm max-w-lg mx-auto mb-2">
-            Wähle dein Tool und erstelle den perfekten Prompt.
-          </p>
-        </header>
+      <UpdatePreviewModal
+        proposal={updateProposal}
+        onApply={handleApplyProposal}
+        onReject={() => setUpdateProposal(null)}
+      />
 
-        {/* Current Rules Viewer */}
-        <div className="bg-blue-50/50 border border-blue-100 rounded-xl p-3 text-xs text-blue-800 max-w-4xl mx-auto">
-           <strong>Aktuell angewendete KI-Regeln:</strong>
-           <p className="mt-1 line-clamp-2 hover:line-clamp-none transition-all cursor-default opacity-80 whitespace-pre-line">{appConfig.rules}</p>
-        </div>
+      <ConfigEditorModal
+        isOpen={isEditorOpen}
+        config={appConfig}
+        hasUndo={hasUndo}
+        onSave={handleSaveManualConfig}
+        onUndo={handleUndoLastChange}
+        onClose={() => setIsEditorOpen(false)}
+      />
 
-        {/* PLATFORM SWITCHER */}
-        <div className="bg-white p-1.5 rounded-2xl shadow-sm border border-gray-200 flex mb-6 max-w-4xl mx-auto">
-            <button
-                onClick={() => setSelectedPlatform(AiPlatform.GEMINI)}
-                className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold transition-all ${
-                    selectedPlatform === AiPlatform.GEMINI
-                    ? 'bg-indigo-600 text-white shadow-md'
-                    : 'text-gray-600 hover:bg-gray-50'
-                }`}
-            >
-                <Sparkles size={18} />
-                Gemini LLM
-            </button>
-            <button
-                onClick={() => setSelectedPlatform(AiPlatform.NOTEBOOK_LM)}
-                className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold transition-all ${
-                    selectedPlatform === AiPlatform.NOTEBOOK_LM
-                    ? 'bg-white text-gray-900 border border-gray-200 shadow-md'
-                    : 'text-gray-500 hover:bg-gray-50'
-                }`}
-            >
-                <BookOpen size={18} />
-                NotebookLM
-            </button>
-        </div>
-        
-        {/* 1. SELECTION (Tool or Goal) */}
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 animate-in fade-in duration-300">
-          <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-4">
-             1. {selectedPlatform === AiPlatform.GEMINI ? "ZIEL-TOOL" : "AUSGABE-TYP"}
-          </label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-            {selectedPlatform === AiPlatform.GEMINI ? (
-                appConfig.geminiTools.map((tool) => (
-                    <button
-                        key={tool.title}
-                        onClick={() => setSelectedTool(tool.title)}
-                        className={`flex flex-col items-start justify-start gap-2 p-4 rounded-2xl border transition-all text-left group ${
-                        selectedTool === tool.title
-                            ? 'bg-blue-50 border-blue-300 ring-1 ring-blue-100 shadow-sm'
-                            : 'bg-white border-gray-200 hover:border-blue-200 hover:bg-blue-50/30'
-                        }`}
-                    >
-                        <div className="flex items-center gap-2">
-                           <div className={selectedTool === tool.title ? 'text-blue-600' : 'text-gray-400 group-hover:text-blue-500'}>
-                               {getDynamicIcon(tool.title)}
-                           </div>
-                           <span className={`font-semibold text-sm ${selectedTool === tool.title ? 'text-blue-800' : 'text-gray-700'}`}>
-                             {tool.title}
-                           </span>
-                        </div>
-                        <p className={`text-xs leading-relaxed ${selectedTool === tool.title ? 'text-blue-600/80' : 'text-gray-500'}`}>
-                          {tool.description}
-                        </p>
-                    </button>
-                ))
-            ) : (
-                Object.keys(appConfig.notebookGoals).map((goal) => (
-                    <button
-                        key={goal}
-                        onClick={() => setNotebookGoal(goal)}
-                        className={`flex items-center justify-start gap-3 p-4 rounded-2xl border transition-all text-left group ${
-                        notebookGoal === goal
-                            ? 'bg-green-50 border-green-300 ring-1 ring-green-100 shadow-sm'
-                            : 'bg-white border-gray-200 hover:border-green-200 hover:bg-green-50/30'
-                        }`}
-                    >
-                        <div className={notebookGoal === goal ? 'text-green-600' : 'text-gray-400 group-hover:text-green-500'}>
-                            {getDynamicIcon(goal)}
-                        </div>
-                        <span className={`font-semibold text-sm leading-snug ${notebookGoal === goal ? 'text-green-800' : 'text-gray-700'}`}>
-                          {goal}
-                        </span>
-                    </button>
-                ))
-            )}
-          </div>
-        </div>
-
-        {/* 2. DYNAMIC SETTINGS (Mode or Studio Options) */}
-        {selectedPlatform === AiPlatform.GEMINI ? (
-          <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 animate-in fade-in duration-300 max-w-4xl mx-auto">
-            <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-4">
-              2. MODUS
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {Object.values(ModelMode).map((mode) => {
-                  let icon = mode === ModelMode.FAST ? <Zap size={18}/> : mode === ModelMode.THINKING ? <BrainCircuit size={18}/> : <Rocket size={18}/>;
-                  return (
-                    <button
-                    key={mode}
-                    onClick={() => setSelectedMode(mode)}
-                    className={`flex items-center justify-center gap-3 p-3 rounded-xl border transition-all text-sm font-medium ${
-                        selectedMode === mode
-                        ? 'bg-indigo-50 border-indigo-200 text-indigo-700 ring-1 ring-indigo-100'
-                        : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
-                    }`}
-                    >
-                    <div className={selectedMode === mode ? 'text-indigo-600' : 'text-gray-400'}>{icon}</div>
-                    <span className="leading-tight">{mode}</span>
-                    </button>
-                  );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 animate-in fade-in duration-300">
-             <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-4">
-              2. STUDIO-EINSTELLUNGEN FÜR: <span className="text-green-600">{notebookGoal}</span>
-            </label>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {Object.keys(currentNotebookOptions).length === 0 ? (
-                  <div className="text-sm text-gray-500 italic p-4 bg-gray-50 rounded-xl border border-gray-100 text-center md:col-span-2 lg:col-span-3">
-                      Für dieses Tool sind in NotebookLM keine weiteren Voreinstellungen erforderlich.
-                  </div>
+      <main className="max-w-6xl mx-auto px-4 pt-6 space-y-6">
+        {/* Status Toast / Alert */}
+        {statusNotice && (
+          <div
+            className={`max-w-4xl mx-auto rounded-xl px-4 py-3 text-xs sm:text-sm border flex items-center justify-between gap-3 shadow-sm ${
+              statusNotice.type === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : statusNotice.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-blue-50 border-blue-200 text-blue-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {statusNotice.type === 'error' ? (
+                <AlertCircle size={16} className="shrink-0" />
               ) : (
-                  Object.entries(currentNotebookOptions).map(([categoryName, optionsArray]) => (
-                     <div key={categoryName} className="bg-gray-50/50 p-4 rounded-xl border border-gray-100">
-                        <h3 className="text-sm font-semibold text-gray-700 mb-3">{categoryName}</h3>
-                        <div className="flex flex-wrap gap-2">
-                           {optionsArray.map(option => (
-                               <button
-                                 key={option}
-                                 onClick={() => handleNotebookSelectionChange(categoryName, option)}
-                                 className={`px-4 py-2.5 rounded-xl border transition-all text-sm font-medium text-left shadow-sm hover:shadow-md ${
-                                 notebookSelections[categoryName] === option
-                                     ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                                     : 'bg-white border-gray-200 text-gray-600 hover:border-emerald-200 hover:bg-emerald-50/50'
-                                 }`}
-                               >
-                                 {option}
-                               </button>
-                           ))}
-                        </div>
-                     </div>
-                  ))
+                <Check size={16} className="shrink-0" />
               )}
-              
-              {/* NEU: Zeichenlimit Dropdown für NotebookLM */}
-              <div className="bg-gray-50/50 p-4 rounded-xl border border-gray-100 md:col-span-2 lg:col-span-3 mt-2">
-                 <h3 className="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-2">
-                   <Type size={16} className="text-gray-500" /> Maximale Zeichenanzahl (Prompt-Länge)
-                 </h3>
-                 <select
-                   value={notebookCharLimit}
-                   onChange={(e) => setNotebookCharLimit(e.target.value)}
-                   className="w-full sm:w-64 p-3 rounded-xl border border-gray-200 text-sm font-medium text-gray-700 focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100 outline-none transition-all shadow-sm"
-                 >
-                   <option value="Keine Begrenzung">Keine Begrenzung</option>
-                   <option value="500">Max. 500 Zeichen</option>
-                   <option value="1000">Max. 1000 Zeichen</option>
-                   <option value="1500">Max. 1500 Zeichen</option>
-                   <option value="2000">Max. 2000 Zeichen</option>
-                   <option value="2500">Max. 2500 Zeichen</option>
-                   <option value="3000">Max. 3000 Zeichen</option>
-                   <option value="3500">Max. 3500 Zeichen</option>
-                   <option value="4000">Max. 4000 Zeichen</option>
-                   <option value="4500">Max. 4500 Zeichen</option>
-                   <option value="5000">Max. 5000 Zeichen</option>
-                 </select>
-                 <p className="text-xs text-gray-500 mt-2">
-                   NotebookLM begrenzt teilweise die Länge der Eingabefelder im Studio. Hier kannst du den generierten Prompt sicherheitshalber automatisch kürzen lassen.
-                 </p>
-              </div>
+              <span className="font-medium">{statusNotice.message}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {statusNotice.showUndo && hasUndo && (
+                <button
+                  onClick={handleUndoLastChange}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold"
+                >
+                  <Undo2 size={12} /> Rückgängig
+                </button>
+              )}
+              <button
+                onClick={() => setStatusNotice(null)}
+                className="p-1 rounded-md hover:bg-black/5"
+                title="Schließen"
+              >
+                <X size={14} />
+              </button>
             </div>
           </div>
         )}
 
-        {/* 3. Input Area */}
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 relative group animate-in fade-in duration-300 max-w-4xl mx-auto">
-          <div className="flex justify-between items-center mb-4">
-            <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider">
-               3. BESCHREIBUNG & KONTEXT
+        {/* Header */}
+        <header className="text-center space-y-2">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-100 text-indigo-700 text-xs font-semibold">
+            <Sparkles size={12} />
+            <span>{appConfig.planLabel} · Dynamisch aktualisierbar</span>
+          </div>
+          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900">
+            Google AI <span className="gradient-text">Prompt Architect</span>
+          </h1>
+          <p className="text-slate-500 text-sm max-w-xl mx-auto">
+            Wähle Plattform, Modell und Tool – erhalte einen maßgeschneiderten Prompt nach
+            offiziellen Google-Richtlinien.
+          </p>
+        </header>
+
+        {/* PLATFORM SWITCHER */}
+        <div className="bg-white p-1.5 rounded-2xl shadow-sm border border-slate-200 flex max-w-4xl mx-auto">
+          <button
+            onClick={() => setSelectedPlatform(AiPlatform.GEMINI)}
+            className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-bold transition-all ${
+              selectedPlatform === AiPlatform.GEMINI
+                ? 'bg-indigo-600 text-white shadow-md'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <Sparkles size={17} />
+            <span>Gemini LLM</span>
+          </button>
+          <button
+            onClick={() => setSelectedPlatform(AiPlatform.NOTEBOOK_LM)}
+            className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-bold transition-all ${
+              selectedPlatform === AiPlatform.NOTEBOOK_LM
+                ? 'bg-emerald-600 text-white shadow-md'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <BookOpen size={17} />
+            <span>Gemini Notebook</span>
+            <span
+              className={`hidden sm:inline text-[11px] font-medium px-1.5 py-0.5 rounded-md ${
+                selectedPlatform === AiPlatform.NOTEBOOK_LM
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-100 text-slate-500'
+              }`}
+            >
+              NotebookLM
+            </span>
+          </button>
+        </div>
+
+        {/* COLLAPSIBLE ACTIVE RULES VIEWER (Platform-specific!) */}
+        <div
+          className={`max-w-4xl mx-auto rounded-xl border transition-all overflow-hidden ${
+            selectedPlatform === AiPlatform.GEMINI
+              ? 'bg-indigo-50/50 border-indigo-100'
+              : 'bg-emerald-50/50 border-emerald-100'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setIsRulesExpanded((v) => !v)}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <ShieldCheck
+                size={15}
+                className={
+                  selectedPlatform === AiPlatform.GEMINI ? 'text-indigo-600' : 'text-emerald-600'
+                }
+              />
+              <span
+                className={`font-bold ${
+                  selectedPlatform === AiPlatform.GEMINI ? 'text-indigo-900' : 'text-emerald-900'
+                }`}
+              >
+                Aktive {selectedPlatform === AiPlatform.GEMINI ? 'Gemini' : 'Gemini Notebook'}{' '}
+                Prompting-Regeln
+              </span>
+              <span className="text-[11px] text-slate-500 font-mono">
+                · Stand: {appConfig.lastUpdated}
+              </span>
+            </div>
+            <span className="text-slate-500 shrink-0">
+              {isRulesExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </span>
+          </button>
+
+          {isRulesExpanded && (
+            <div className="px-4 pb-4 pt-1 border-t border-black/5 space-y-3">
+              <p className="text-xs text-slate-700 whitespace-pre-line leading-relaxed">
+                {activeRules}
+              </p>
+              {appConfig.sources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-black/5">
+                  <span className="text-[11px] font-semibold text-slate-500 mr-1">Quellen:</span>
+                  {appConfig.sources.slice(0, 6).map((src, i) => (
+                    <a
+                      key={i}
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] text-slate-600 hover:text-indigo-600 hover:border-indigo-200"
+                    >
+                      <span className="truncate max-w-[200px]">{src.title}</span>
+                      <ExternalLink size={10} />
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 1. SELECTION (Gemini Tool or Gemini Notebook Studio Format) */}
+        <section className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80">
+          <div className="flex items-center justify-between mb-4">
+            <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+              1. {selectedPlatform === AiPlatform.GEMINI ? 'Ziel-Tool in Gemini' : 'Studio-Format / Ausgabe-Typ'}
+            </label>
+            <span className="text-[11px] text-slate-400">
+              {selectedPlatform === AiPlatform.GEMINI
+                ? `${appConfig.geminiTools.length} Tools`
+                : `${appConfig.notebookTools.length} Formate`}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {selectedPlatform === AiPlatform.GEMINI
+              ? appConfig.geminiTools.map((tool) => {
+                  const isActive = activeGeminiTool?.id === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      onClick={() => setSelectedGeminiToolId(tool.id)}
+                      className={`flex flex-col items-start justify-start gap-2 p-4 rounded-2xl border transition-all text-left group ${
+                        isActive
+                          ? 'bg-indigo-50/70 border-indigo-300 ring-1 ring-indigo-100 shadow-sm'
+                          : 'bg-white border-slate-200 hover:border-indigo-200 hover:bg-indigo-50/20'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <div
+                          className={
+                            isActive
+                              ? 'text-indigo-600'
+                              : 'text-slate-400 group-hover:text-indigo-500'
+                          }
+                        >
+                          {getToolIcon(tool.title)}
+                        </div>
+                        <span
+                          className={`font-semibold text-sm ${
+                            isActive ? 'text-indigo-900' : 'text-slate-700'
+                          }`}
+                        >
+                          {tool.title}
+                        </span>
+                      </div>
+                      <p
+                        className={`text-xs leading-relaxed ${
+                          isActive ? 'text-indigo-700/90' : 'text-slate-500'
+                        }`}
+                      >
+                        {tool.description}
+                      </p>
+                    </button>
+                  );
+                })
+              : appConfig.notebookTools.map((tool) => {
+                  const isActive = activeNotebookTool?.id === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      onClick={() => setSelectedNotebookToolId(tool.id)}
+                      className={`flex flex-col items-start justify-start gap-2 p-4 rounded-2xl border transition-all text-left group ${
+                        isActive
+                          ? 'bg-emerald-50/80 border-emerald-300 ring-1 ring-emerald-100 shadow-sm'
+                          : 'bg-white border-slate-200 hover:border-emerald-200 hover:bg-emerald-50/20'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 w-full">
+                        <div
+                          className={
+                            isActive
+                              ? 'text-emerald-600'
+                              : 'text-slate-400 group-hover:text-emerald-500'
+                          }
+                        >
+                          {getToolIcon(tool.title)}
+                        </div>
+                        <span
+                          className={`font-semibold text-sm leading-snug ${
+                            isActive ? 'text-emerald-900' : 'text-slate-700'
+                          }`}
+                        >
+                          {tool.title}
+                        </span>
+                      </div>
+                      <p
+                        className={`text-xs leading-relaxed ${
+                          isActive ? 'text-emerald-800/85' : 'text-slate-500'
+                        }`}
+                      >
+                        {tool.description}
+                      </p>
+                    </button>
+                  );
+                })}
+          </div>
+        </section>
+
+        {/* 2. DYNAMIC SETTINGS (Gemini Modes + Thinking Level OR Notebook Studio Options) */}
+        {selectedPlatform === AiPlatform.GEMINI ? (
+          <section className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80 max-w-4xl mx-auto space-y-5">
+            {/* 2a. Dynamic Gemini Modes */}
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
+                2. Modell / Modus ({appConfig.planLabel})
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {appConfig.geminiModes.map((mode) => {
+                  const isActive = activeGeminiMode?.id === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      onClick={() => setSelectedGeminiModeId(mode.id)}
+                      className={`flex flex-col items-start gap-1.5 p-3.5 rounded-xl border transition-all text-left ${
+                        isActive
+                          ? 'bg-indigo-50/80 border-indigo-300 ring-1 ring-indigo-100 shadow-sm'
+                          : 'bg-white border-slate-200 hover:border-indigo-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <div className="flex items-center gap-2">
+                          <span className={isActive ? 'text-indigo-600' : 'text-slate-400'}>
+                            {getModeIcon(mode.title, mode.executionTier)}
+                          </span>
+                          <span
+                            className={`text-sm font-bold ${
+                              isActive ? 'text-indigo-900' : 'text-slate-700'
+                            }`}
+                          >
+                            {mode.title}
+                          </span>
+                        </div>
+                        {mode.badge && (
+                          <span
+                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                              isActive
+                                ? 'bg-indigo-100 text-indigo-800'
+                                : 'bg-slate-100 text-slate-500'
+                            }`}
+                          >
+                            {mode.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className={`text-xs leading-relaxed ${
+                          isActive ? 'text-indigo-700/90' : 'text-slate-500'
+                        }`}
+                      >
+                        {mode.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 2b. Dynamic Thinking / Reasoning Levels */}
+            {appConfig.geminiThinkingLevels.length > 0 && (
+              <div className="pt-4 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <label className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                    <BrainCircuit size={14} className="text-indigo-500" />
+                    Denk-Tiefe / Thinking-Level
+                  </label>
+                  {activeThinkingLevel && (
+                    <span className="text-xs text-slate-500">
+                      {activeThinkingLevel.description}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {appConfig.geminiThinkingLevels.map((lvl) => {
+                    const isActive = activeThinkingLevel?.id === lvl.id;
+                    return (
+                      <button
+                        key={lvl.id}
+                        onClick={() => setSelectedThinkingLevelId(lvl.id)}
+                        className={`px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold transition-all ${
+                          isActive
+                            ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/40'
+                        }`}
+                      >
+                        {lvl.title}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        ) : (
+          <section className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80 space-y-5">
+            <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">
+              2. Studio-Einstellungen für:{' '}
+              <span className="text-emerald-700">{activeNotebookTool?.title}</span>
+            </label>
+
+            {activeNotebookTool && activeNotebookTool.optionGroups.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {activeNotebookTool.optionGroups.map((group) => (
+                  <div
+                    key={group.label}
+                    className="bg-slate-50/70 p-4 rounded-xl border border-slate-200/70"
+                  >
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-3">
+                      {group.label}
+                    </h3>
+                    <div className="flex flex-wrap gap-2">
+                      {group.options.map((option) => {
+                        const isSelected = notebookSelections[group.label] === option;
+                        return (
+                          <button
+                            key={option}
+                            onClick={() =>
+                              setNotebookSelections((prev) => ({
+                                ...prev,
+                                [group.label]: option
+                              }))
+                            }
+                            className={`px-3.5 py-2 rounded-xl border transition-all text-xs sm:text-sm font-medium text-left ${
+                              isSelected
+                                ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50'
+                            }`}
+                          >
+                            {option}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-sm text-slate-500 italic p-4 bg-slate-50 rounded-xl border border-slate-100 text-center">
+                Für dieses Format sind in Gemini Notebook keine gesonderten Studio-Voreinstellungen
+                erforderlich.
+              </div>
+            )}
+
+            {/* Character limit selector */}
+            <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                  <Type size={16} className="text-emerald-600" />
+                  Maximale Zeichenanzahl (Studio-Eingabefeld)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Manche Eingabefelder in Gemini Notebook Studio haben ein Zeichenlimit.
+                </p>
+              </div>
+              <select
+                value={notebookCharLimit}
+                onChange={(e) => setNotebookCharLimit(e.target.value)}
+                className="w-full sm:w-56 p-2.5 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-700 focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100 outline-none shadow-sm"
+              >
+                {CHAR_LIMIT_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt === 'Keine Begrenzung' ? opt : `Max. ${opt} Zeichen`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </section>
+        )}
+
+        {/* 3. INPUT AREA */}
+        <section className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200/80 max-w-4xl mx-auto">
+          <div className="flex justify-between items-center mb-3">
+            <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+              3. Beschreibung &amp; Kontext
             </label>
             <div className="flex items-center gap-2">
               {selectedPlatform === AiPlatform.GEMINI && (
                 <>
-                    <input type="file" ref={fileInputRef} className="hidden" accept="image/*" multiple onChange={handleFileUpload} />
-                    <button 
-                        onClick={() => fileInputRef.current?.click()}
-                        className="flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-blue-600 hover:bg-blue-50 px-2 py-1.5 rounded-md transition-all border border-transparent hover:border-blue-100"
-                    >
-                        <ImageIcon size={16} /> <span className="hidden sm:inline">Bild</span>
-                    </button>
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    className="hidden"
+                    accept="image/*"
+                    multiple
+                    onChange={handleFileUpload}
+                  />
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 px-2.5 py-1.5 rounded-lg transition-all border border-slate-200 hover:border-indigo-200"
+                    title="Referenzbilder hochladen"
+                  >
+                    <ImageIcon size={15} />
+                    <span className="hidden sm:inline">Bild</span>
+                  </button>
                 </>
               )}
-              
+
               {isTranscribing && (
-                <div className="flex items-center gap-1.5 text-blue-600 animate-pulse text-xs font-semibold px-2">
-                   <Loader2 size={14} className="animate-spin" /><span>Transkribiere...</span>
+                <div className="flex items-center gap-1.5 text-indigo-600 animate-pulse text-xs font-semibold px-2">
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>Transkribiere...</span>
                 </div>
               )}
 
-              <button 
+              <button
                 onClick={isRecording ? stopRecording : startRecording}
-                className={`p-1.5 rounded-full transition-all duration-300 flex items-center justify-center ${
-                  isRecording ? 'bg-red-500 text-white animate-pulse ring-4 ring-red-100' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                } ${isTranscribing ? 'opacity-50 cursor-not-allowed' : ''}`}
                 disabled={isTranscribing}
+                title={isRecording ? 'Aufnahme stoppen' : 'Sprachaufnahme starten'}
+                className={`p-2 rounded-full transition-all duration-300 flex items-center justify-center ${
+                  isRecording
+                    ? 'bg-rose-500 text-white animate-pulse ring-4 ring-rose-100'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                } ${isTranscribing ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
-                {isRecording ? <MicOff size={18} /> : <Mic size={18} />}
+                {isRecording ? <MicOff size={17} /> : <Mic size={17} />}
               </button>
             </div>
           </div>
@@ -887,24 +1047,40 @@ const App: React.FC = () => {
           <textarea
             value={userInput}
             onChange={(e) => setUserInput(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isLoading) {
+                executePromptGeneration();
+              }
+            }}
             placeholder={
-                isRecording 
-                ? "Sprich jetzt... (Beende die Aufnahme durch Klick auf das Mikrofon)" 
-                : selectedPlatform === AiPlatform.GEMINI 
-                    ? "Was möchtest du erreichen? (z.B. 'Generiere ein Bild von einem Auto', oder 'Recherchiere die Geschichte Berlins')"
-                    : "Was möchtest du aus deinen Dokumenten extrahieren? (z.B. 'Fokussiere den Podcast auf steuerliche Änderungen für Beamte')"
+              isRecording
+                ? 'Sprich jetzt... (Beende die Aufnahme durch Klick auf das Mikrofon)'
+                : selectedPlatform === AiPlatform.GEMINI
+                ? "Was möchtest du erreichen? (z. B. 'Recherchiere aktuelle Entwicklungen bei Festkörperbatterien' oder 'Erstelle eine saubere Architektur-Bewertung für mein Projekt')"
+                : "Was möchtest du aus deinen Quellen herausholen? (z. B. 'Fokussiere die Audio-Zusammenfassung auf die wichtigsten rechtlichen Änderungen für die Praxis')"
             }
-            className={`w-full h-32 p-3 rounded-xl border border-gray-200 focus:border-blue-400 focus:ring-4 focus:ring-blue-50 transition-all resize-none text-base outline-none ${isRecording ? 'bg-red-50/20' : ''}`}
+            className={`w-full h-32 p-3.5 rounded-xl border border-slate-200 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50 transition-all resize-none text-sm sm:text-base leading-relaxed outline-none ${
+              isRecording ? 'bg-rose-50/30 border-rose-300' : ''
+            }`}
           />
-          
+
+          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+            <span>Tipp: Cmd/Ctrl + Enter erstellt den Prompt direkt.</span>
+            <span>{userInput.length} Zeichen</span>
+          </div>
+
           {selectedPlatform === AiPlatform.GEMINI && uploadedImages.length > 0 && (
-            <div className="flex flex-wrap gap-2 mt-3 pt-3 border-t border-gray-100">
+            <div className="flex flex-wrap gap-2 mt-3 pt-3 border-t border-slate-100">
               {uploadedImages.map((img, index) => (
-                <div key={index} className="relative group/img w-16 h-16 rounded-lg overflow-hidden border border-gray-200 shadow-sm">
+                <div
+                  key={index}
+                  className="relative group/img w-16 h-16 rounded-lg overflow-hidden border border-slate-200 shadow-sm"
+                >
                   <img src={img.previewUrl} alt="Preview" className="w-full h-full object-cover" />
-                  <button 
+                  <button
                     onClick={() => removeImage(index)}
-                    className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover/img:opacity-100 transition-opacity text-white"
+                    className="absolute inset-0 bg-black/50 flex items-center justify-center opacity-0 group-hover/img:opacity-100 transition-opacity text-white"
+                    title="Bild entfernen"
                   >
                     <X size={14} />
                   </button>
@@ -912,70 +1088,124 @@ const App: React.FC = () => {
               ))}
             </div>
           )}
-        </div>
+        </section>
 
-        {/* 4. Action Button */}
+        {/* 4. ACTION BUTTON */}
         <div className="max-w-4xl mx-auto">
           <button
             onClick={executePromptGeneration}
             disabled={isLoading || isRecording || isTranscribing}
-            className={`w-full py-4 px-6 rounded-2xl font-bold text-white shadow-lg transform hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 ${
-              (isLoading || isRecording || isTranscribing)
-              ? 'bg-gray-400 cursor-not-allowed shadow-none' 
-              : selectedPlatform === AiPlatform.GEMINI
-                  ? 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-500/20'
-                  : 'bg-green-600 hover:bg-green-700 shadow-green-500/20'
+            className={`w-full py-4 px-6 rounded-2xl font-bold text-white shadow-lg transform hover:scale-[1.005] active:scale-[0.995] transition-all flex items-center justify-center gap-2 ${
+              isLoading || isRecording || isTranscribing
+                ? 'bg-slate-400 cursor-not-allowed shadow-none'
+                : selectedPlatform === AiPlatform.GEMINI
+                ? 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-500/20'
+                : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/20'
             }`}
           >
             {isLoading ? (
-              <><Loader2 size={20} className="animate-spin" /><span>Generiere Prompt...</span></>
+              <>
+                <Loader2 size={20} className="animate-spin" />
+                <span>Generiere Prompt...</span>
+              </>
             ) : (
-              <>{selectedPlatform === AiPlatform.GEMINI ? <Sparkles size={20} /> : <Bot size={20} />}<span>{selectedPlatform === AiPlatform.GEMINI ? "Prompt Erstellen" : "NotebookLM Instruktion Erstellen"}</span></>
+              <>
+                {selectedPlatform === AiPlatform.GEMINI ? (
+                  <Sparkles size={20} />
+                ) : (
+                  <Bot size={20} />
+                )}
+                <span>
+                  {selectedPlatform === AiPlatform.GEMINI
+                    ? 'Prompt Erstellen'
+                    : 'Gemini Notebook Instruktion Erstellen'}
+                </span>
+              </>
             )}
           </button>
         </div>
 
-        {/* Output Section */}
+        {/* 5. OUTPUT SECTION */}
         {generatedPrompt && (
-          <div className="bg-white rounded-2xl shadow-lg border border-gray-100 overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-500 mt-6 max-w-4xl mx-auto">
-            <div className="bg-gray-50 border-b border-gray-100 p-4 flex justify-between items-center">
-              <h2 className="font-semibold text-gray-700 text-sm flex items-center gap-2">
-                <Sparkles className={selectedPlatform === AiPlatform.NOTEBOOK_LM ? "text-green-500" : "text-amber-500"} size={16} /> Ergebnis
-              </h2>
-               {copySuccess && (
-                <span className="text-green-600 text-xs font-medium flex items-center gap-1 animate-in fade-in duration-300">
-                  <Check size={14} /> Kopiert!
+          <section className="bg-white rounded-2xl shadow-lg border border-slate-200/80 overflow-hidden max-w-4xl mx-auto">
+            <div className="bg-slate-50 border-b border-slate-100 px-4 py-3 flex flex-wrap justify-between items-center gap-2">
+              <div className="flex items-center gap-2.5">
+                <h2 className="font-bold text-slate-700 text-sm flex items-center gap-2">
+                  <Sparkles
+                    className={
+                      selectedPlatform === AiPlatform.NOTEBOOK_LM
+                        ? 'text-emerald-500'
+                        : 'text-amber-500'
+                    }
+                    size={16}
+                  />
+                  Ergebnis
+                </h2>
+                <span
+                  className={`text-xs font-mono px-2 py-0.5 rounded-full border ${
+                    exceedsCharLimit
+                      ? 'bg-amber-50 border-amber-200 text-amber-800 font-semibold'
+                      : 'bg-white border-slate-200 text-slate-500'
+                  }`}
+                >
+                  {numericCharLimit
+                    ? `${generatedPrompt.length} / ${numericCharLimit} Zeichen`
+                    : `${generatedPrompt.length} Zeichen`}
                 </span>
-              )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {exceedsCharLimit && (
+                  <button
+                    onClick={handleShortenPrompt}
+                    disabled={isShortening}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold transition-colors disabled:opacity-60"
+                  >
+                    {isShortening ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Scissors size={12} />
+                    )}
+                    <span>Auf {numericCharLimit} Zeichen kürzen</span>
+                  </button>
+                )}
+
+                {copySuccess && (
+                  <span className="text-emerald-600 text-xs font-semibold flex items-center gap-1">
+                    <Check size={14} /> Kopiert!
+                  </span>
+                )}
+              </div>
             </div>
-            
-            <div className="p-5 bg-gray-50/50">
-              <pre className="whitespace-pre-wrap font-mono text-sm leading-relaxed text-gray-700 bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
+
+            <div className="p-5 bg-slate-50/40">
+              <pre className="whitespace-pre-wrap font-mono text-xs sm:text-sm leading-relaxed text-slate-800 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
                 {generatedPrompt}
               </pre>
             </div>
 
-            <div className="bg-gray-50 p-4 border-t border-gray-100 flex gap-3">
+            <div className="bg-slate-50 p-4 border-t border-slate-100 flex flex-col sm:flex-row gap-3">
               <button
                 onClick={handleCopy}
-                className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-semibold transition-all bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 shadow-sm active:scale-[0.98]"
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-semibold transition-all bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 shadow-sm active:scale-[0.98]"
               >
                 <Copy size={16} /> Text Kopieren
               </button>
               <button
                 onClick={handleOpenAiTool}
                 className={`flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-semibold transition-all text-white shadow-md active:scale-[0.98] ${
-                    selectedPlatform === AiPlatform.GEMINI
+                  selectedPlatform === AiPlatform.GEMINI
                     ? 'bg-indigo-600 hover:bg-indigo-700'
-                    : 'bg-green-600 hover:bg-green-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
                 }`}
               >
-                <ExternalLink size={16} /> In {selectedPlatform === AiPlatform.GEMINI ? "Gemini" : "NotebookLM"} öffnen
+                <ExternalLink size={16} />
+                In {selectedPlatform === AiPlatform.GEMINI ? 'Gemini' : 'Gemini Notebook'} öffnen
               </button>
             </div>
-          </div>
+          </section>
         )}
-      </div>
+      </main>
     </div>
   );
 };
