@@ -779,25 +779,43 @@ ${config.notebookRules}
 - Gib AUSSCHLIESSLICH die fertige, direkt in Gemini Notebook kopierbare Instruktion aus – ohne Einleitung, ohne Meta-Kommentare und ohne umschließende Codeblöcke.`;
   }
 
-  const inputBlocks: Array<
-    | { type: 'text'; text: string }
-    | { type: 'image'; data: string; mime_type: string }
-  > = [
-    {
-      type: 'text',
-      text: `Nutzerbeschreibung / Ziel:\n${request.userDescription || '(Siehe angehängte Referenzbilder)'}`
-    }
-  ];
+  const userPromptText = `Nutzerbeschreibung / Ziel:\n${
+    request.userDescription || '(Siehe angehängte Referenzbilder)'
+  }`;
 
-  if (request.platform === AiPlatform.GEMINI && request.images.length > 0) {
+  const hasImages = request.platform === AiPlatform.GEMINI && request.images.length > 0;
+
+  let interactionInput:
+    | string
+    | Array<{
+        type: 'user_input';
+        content: Array<
+          | { type: 'text'; text: string }
+          | { type: 'image'; data: string; mime_type: string }
+        >;
+      }> = userPromptText;
+
+  if (hasImages) {
+    const contentBlocks: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; data: string; mime_type: string }
+    > = [{ type: 'text', text: userPromptText }];
+
     for (const img of request.images) {
       const base64Data = img.base64.includes(',') ? img.base64.split(',')[1] : img.base64;
-      inputBlocks.push({
+      contentBlocks.push({
         type: 'image',
         data: base64Data,
         mime_type: img.mimeType || 'image/jpeg'
       });
     }
+
+    interactionInput = [
+      {
+        type: 'user_input',
+        content: contentBlocks
+      }
+    ];
   }
 
   const timed = createTimedAbort(PROMPT_GEN_TIMEOUT_MS);
@@ -806,7 +824,7 @@ ${config.notebookRules}
       {
         model: ENGINE_MODEL,
         system_instruction: systemInstruction,
-        input: inputBlocks,
+        input: interactionInput,
         generation_config: {
           thinking_level: thinkingLevel
         },
@@ -890,13 +908,18 @@ export const transcribeAudio = async (
         model: ENGINE_MODEL,
         input: [
           {
-            type: 'text',
-            text: 'Erstelle ein präzises Transkript dieser Sprachaufnahme in der gesprochenen Sprache. Entferne offensichtliche Fülllaute, aber verändere keinen Inhalt. Gib ausschließlich den transkribierten Text zurück.'
-          },
-          {
-            type: 'audio',
-            data: base64Audio,
-            mime_type: cleanMime
+            type: 'user_input',
+            content: [
+              {
+                type: 'text',
+                text: 'Erstelle ein präzises Transkript dieser Sprachaufnahme in der gesprochenen Sprache. Entferne offensichtliche Fülllaute, aber verändere keinen Inhalt. Gib ausschließlich den transkribierten Text zurück.'
+              },
+              {
+                type: 'audio',
+                data: base64Audio,
+                mime_type: cleanMime
+              }
+            ]
           }
         ],
         generation_config: {
